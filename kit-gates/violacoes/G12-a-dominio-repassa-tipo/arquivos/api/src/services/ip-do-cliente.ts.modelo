@@ -1,0 +1,5 @@
+import type { Request } from '../domain/requisicao'
+
+export function ipDoCliente(requisicao: Request): string {
+  return requisicao.ip ?? ''
+}

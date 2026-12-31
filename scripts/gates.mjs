@@ -215,11 +215,13 @@ function fronteira(origem, proibido, exceto) {
 }
 
 // Os pacotes de tipos do Express e do multer declaram o namespace global `Express`: `Express.Multer.File` compila sem import.
-const semTipoGlobalDoExpress = varrer('src/services', ({ ts, nos }) =>
-  nos
-    .filter((no) => ts.isIdentifier(no) && no.text === 'Express')
-    .map((no) => ({ linha: linhaDe(no), mensagem: 'api/src/services/ não pode usar os tipos globais do Express' })),
-)
+function semTipoGlobalDoExpress(origem, exceto) {
+  return varrer(origem, ({ ts, pasta, arquivo, nos }) => {
+    if (exceto && arquivo.startsWith(exceto)) return []
+    const mensagem = exceto ? `só ${exceto} pode usar os tipos globais do Express` : `${pasta}/${origem}/ não pode usar os tipos globais do Express`
+    return nos.filter((no) => ts.isIdentifier(no) && no.text === 'Express').map((no) => ({ linha: linhaDe(no), mensagem }))
+  })
+}
 
 // O menor caminho de imports que sai de `inicio` e volta a ele. Undefined se não há ciclo.
 function menorCiclo(imports, inicio) {
@@ -586,6 +588,10 @@ const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositorie
 // Express e multer, inclusive pelos pacotes de tipos, e a camada HTTP da API.
 const HTTP = /(^|node_modules\/)(@types\/)?(express|express-serve-static-core|multer)(\/|$)|^api\/src\/http(\/|\.|$)/
 
+// Só os pacotes: a única pasta que pode importá-los é a da camada HTTP (G12).
+const EXPRESS = /(^|node_modules\/)(@types\/)?(express|express-serve-static-core|multer)(\/|$)/
+const CAMADA_HTTP = 'api/src/http/'
+
 // O pacote da OpenAI, inclusive subcaminhos (openai/resources). A única pasta que pode importá-lo é a das integrações.
 const OPENAI = /(^|node_modules\/)openai(\/|$)/
 const INTEGRACOES = 'api/src/integrations/'
@@ -605,7 +611,7 @@ const REGRAS = [
   { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
   { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
   { id: 'G6', nome: 'serviços sem camada HTTP', pastas: ['api'], verificar: fronteira('src/services', HTTP) },
-  { id: 'G6', nome: 'serviços sem tipo global do Express', pastas: ['api'], verificar: semTipoGlobalDoExpress },
+  { id: 'G6', nome: 'serviços sem tipo global do Express', pastas: ['api'], verificar: semTipoGlobalDoExpress('src/services') },
   { id: 'G7', nome: 'openai só em integrations/', pastas: ['api', 'web'], verificar: fronteira('src', OPENAI, INTEGRACOES) },
   { id: 'G7', nome: 'seed sem openai', pastas: ['api'], verificar: fronteira('prisma', OPENAI) },
   { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },
@@ -617,6 +623,9 @@ const REGRAS = [
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
   { id: 'G11', nome: '.env.example sem segredo', pastas: ['api'], verificar: exemploSemSegredo },
+  // G12 também é regra própria; a motivação está no README.
+  { id: 'G12', nome: 'express e multer só em http/', pastas: ['api'], verificar: fronteira('src', EXPRESS, CAMADA_HTTP) },
+  { id: 'G12', nome: 'tipo global do Express só em http/', pastas: ['api'], verificar: semTipoGlobalDoExpress('src', CAMADA_HTTP) },
 ]
 
 const execucoes = REGRAS.flatMap((regra) => regra.pastas.map((pasta) => ({ regra, pasta })))
