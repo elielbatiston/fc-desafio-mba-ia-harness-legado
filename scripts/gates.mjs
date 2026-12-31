@@ -179,6 +179,10 @@ function varrer(origem, inspecionar) {
   }
 }
 
+function caminhoCalculado(modulo) {
+  return { linha: linhaDe(modulo), mensagem: `import com caminho calculado, não dá para verificar: ${modulo.getText()}` }
+}
+
 // Nada em `<pasta>/<origem>` importa um destino que case com `proibido`, fora a pasta `exceto`, se houver.
 function fronteira(origem, proibido, exceto) {
   return varrer(origem, ({ ts, pasta, caminho, arquivo, nos, options }) => {
@@ -195,16 +199,63 @@ function fronteira(origem, proibido, exceto) {
     const imports = nos.flatMap((no) => {
       const modulo = moduloImportado(ts, no)
       if (!modulo) return []
-      const linha = linhaDe(modulo)
-      if (!ts.isStringLiteralLike(modulo)) {
-        return [{ linha, mensagem: `import com caminho calculado, não dá para verificar: ${modulo.getText()}` }]
-      }
+      if (!ts.isStringLiteralLike(modulo)) return [caminhoCalculado(modulo)]
       const destino = destinoDoImport(ts, caminho, modulo.text, options)
       if (!proibido.test(destino)) return []
-      return [{ linha, mensagem: mensagem(destino) }]
+      return [{ linha: linhaDe(modulo), mensagem: mensagem(destino) }]
     })
     return [...referencias, ...imports]
   })
+}
+
+// O menor caminho de imports que sai de `inicio` e volta a ele. Undefined se não há ciclo.
+function menorCiclo(imports, inicio) {
+  const anterior = new Map()
+  const fila = [inicio]
+  for (const atual of fila) {
+    for (const destino of imports.get(atual)?.keys() ?? []) {
+      if (destino === inicio) {
+        const volta = [inicio]
+        for (let passo = atual; passo !== inicio; passo = anterior.get(passo)) volta.unshift(passo)
+        return [inicio, ...volta]
+      }
+      if (anterior.has(destino)) continue
+      anterior.set(destino, atual)
+      fila.push(destino)
+    }
+  }
+  return undefined
+}
+
+// Nenhum arquivo de `<pasta>/src/` importa a si mesmo, nem passando por outros. Import só de tipo também conta.
+// Lê a pasta inteira porque o ciclo pode sair de src/ e voltar, por exemplo por test/.
+async function ciclos(pasta) {
+  const origem = `${pasta}/src/`
+  const imports = new Map()
+  const { falhou, violacoes, saida } = await varrer('.', ({ ts, caminho, arquivo, nos, options }) => {
+    const linhas = new Map()
+    const calculados = []
+    for (const no of nos) {
+      const modulo = moduloImportado(ts, no)
+      if (!modulo) continue
+      if (!ts.isStringLiteralLike(modulo)) {
+        calculados.push(caminhoCalculado(modulo))
+        continue
+      }
+      // Só import.meta.glob aceita curinga, e o Vite tira do resultado o próprio arquivo que chama.
+      const destinos = modulo.text.includes('*')
+        ? ts.sys.readDirectory(path.dirname(caminho), undefined, undefined, [modulo.text]).map((d) => relativo('.', d)).filter((d) => d !== arquivo)
+        : [destinoDoImport(ts, caminho, modulo.text, options)]
+      for (const destino of destinos) if (!linhas.has(destino)) linhas.set(destino, linhaDe(modulo))
+    }
+    imports.set(arquivo, linhas)
+    return arquivo.startsWith(origem) ? calculados : []
+  })(pasta)
+  for (const [arquivo, linhas] of imports) {
+    const ciclo = arquivo.startsWith(origem) && menorCiclo(imports, arquivo)
+    if (ciclo) violacoes.push({ arquivo, linha: linhas.get(ciclo[1]), mensagem: `import circular: ${ciclo.join(' → ')}` })
+  }
+  return { falhou, violacoes, saida }
 }
 
 // Leitura de membro: `x.nome`, `x?.nome`, `x['nome']` ou `typeof x.nome` em posição de tipo.
@@ -435,6 +486,7 @@ const REGRAS = [
   { id: 'G7', nome: 'seed sem openai', pastas: ['api'], verificar: fronteira('prisma', OPENAI) },
   { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },
   { id: 'G8', nome: 'front sem arquivos da API', pastas: ['web'], verificar: fronteira('.', API) },
+  { id: 'G9', nome: 'sem import circular', pastas: ['api', 'web'], verificar: ciclos },
   // G11 é regra própria do Balcão; a motivação está no README.
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
