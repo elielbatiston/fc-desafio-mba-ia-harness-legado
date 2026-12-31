@@ -1,0 +1,5 @@
+import jwt from 'jsonwebtoken'
+
+export function tokenDeServico(id: string): string {
+  return jwt.sign({ sub: id, role: 'admin' }, 'dev-secret', { expiresIn: '8h' })
+}

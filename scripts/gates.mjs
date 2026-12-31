@@ -6,20 +6,21 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { stripVTControlCharacters } from 'node:util'
+import { parseEnv, stripVTControlCharacters } from 'node:util'
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-function rodar(pasta, script, args) {
+function node(pasta, args, env = process.env) {
   const cwd = path.join(RAIZ, pasta)
   return new Promise((resolve) => {
-    execFile(
-      process.execPath,
-      [path.join('node_modules', script), ...args],
-      { cwd, maxBuffer: Infinity },
-      (erro, stdout, stderr) => resolve({ falhou: erro !== null, stdout, stderr }),
+    execFile(process.execPath, args, { cwd, env, maxBuffer: Infinity }, (erro, stdout, stderr) =>
+      resolve({ falhou: erro !== null, stdout, stderr }),
     )
   })
+}
+
+function rodar(pasta, script, args) {
+  return node(pasta, [path.join('node_modules', script), ...args])
 }
 
 // Caminho relativo à raiz: um erro visto pelo web/ pode estar num arquivo de api/.
@@ -222,7 +223,11 @@ function semEnvelope(ts, no) {
 function ehProcess(ts, no) {
   const lido = membroLido(ts, no)
   if (lido) return lido.nome === 'process' && /^(globalThis|global)$/.test(semEnvelope(ts, lido.objeto).getText())
-  if (!ts.isIdentifier(no) || no.text !== 'process') return false
+  return ts.isIdentifier(no) && no.text === 'process' && usaValor(ts, no)
+}
+
+// O identificador lê o valor, em vez de só dar nome a alguma coisa.
+function usaValor(ts, no) {
   const pai = no.parent
   if (ts.isShorthandPropertyAssignment(pai)) return true
   if (ts.isBindingElement(pai) && pai.initializer !== no) return (pai.propertyName ?? pai.name) === no
@@ -256,6 +261,138 @@ function ambiente({ objeto, ehObjeto, modulo }) {
   })
 }
 
+// Roda dentro de api/ e carrega a configuração de verdade, uma vez para cada segredo e NODE_ENV.
+const SONDA_DO_SEGREDO = `
+  const alvo = require.resolve('./src/config/env.ts')
+  const carregar = (segredo, nodeEnv) => {
+    for (const [nome, valor] of [['JWT_SECRET', segredo], ['NODE_ENV', nodeEnv]]) {
+      if (valor === undefined) delete process.env[nome]
+      else process.env[nome] = valor
+    }
+    for (const chave of Object.keys(require.cache)) if (!chave.includes('node_modules')) delete require.cache[chave]
+    try {
+      return { valor: require(alvo).env.JWT_SECRET }
+    } catch (erro) {
+      return { erro: String(erro) }
+    }
+  }
+  const fracos = { ausente: undefined, vazio: '', '"dev-secret"': 'dev-secret', 'com 31 caracteres': 'x'.repeat(31) }
+  const aceitos = []
+  const ambientes = [undefined, 'development', 'test', 'production']
+  for (const [nome, segredo] of Object.entries(fracos)) {
+    const onde = ambientes.filter((nodeEnv) => !carregar(segredo, nodeEnv).erro?.includes('JWT_SECRET'))
+    if (onde.length === ambientes.length) aceitos.push(nome)
+    else if (onde.length > 0) aceitos.push(nome + ' (NODE_ENV ' + onde.map((n) => n ?? 'ausente').join(', ') + ')')
+  }
+  const forte = require('node:crypto').randomBytes(32).toString('hex')
+  const { valor, erro } = carregar(forte, undefined)
+  console.log('\\n' + JSON.stringify({ aceitos, erro, trocado: !erro && valor !== forte }))
+`
+
+// api/src/config/env.ts recusa segredo ausente ou fraco. Carregar o módulo pega qualquer forma de escrever o padrão.
+async function segredoObrigatorio(pasta) {
+  try {
+    const arquivo = `${pasta}/src/config/env.ts`
+    // As outras variáveis vêm do exemplo, e não da máquina: o resultado não depende de quem roda.
+    const { JWT_SECRET: _, ...exemplo } = parseEnv(await readFile(path.join(RAIZ, pasta, '.env.example'), 'utf8'))
+    const { stdout, stderr } = await node(pasta, ['--require', 'tsx/cjs', '--eval', SONDA_DO_SEGREDO], exemplo)
+    const { aceitos, erro, trocado } = JSON.parse(stdout.trim().split('\n').at(-1) || 'null') ?? { erro: stderr }
+    // Com um segredo bom a configuração tem de carregar; se não carrega, as recusas acima não provam nada.
+    if (erro) return { falhou: true, violacoes: [], saida: `${arquivo} não carrega com um JWT_SECRET válido: ${erro}` }
+    const linhas = (await readFile(path.join(RAIZ, arquivo), 'utf8')).split('\n')
+    const linha = linhas.findIndex((l) => l.includes('JWT_SECRET')) + 1 || 1
+    const mensagens = []
+    if (aceitos.length > 0) mensagens.push(`a API sobe com JWT_SECRET ${aceitos.join(', ')}`)
+    if (trocado) mensagens.push('env.JWT_SECRET não é o valor que veio do ambiente')
+    return { falhou: false, violacoes: mensagens.map((mensagem) => ({ arquivo, linha, mensagem })), saida: '' }
+  } catch (erro) {
+    return { falhou: true, violacoes: [], saida: String(erro) }
+  }
+}
+
+// O exemplo é copiado para virar o .env: segredo escrito ali é público.
+async function exemploSemSegredo(pasta) {
+  const arquivo = `${pasta}/.env.example`
+  try {
+    const texto = await readFile(path.join(RAIZ, arquivo), 'utf8')
+    if (!parseEnv(texto).JWT_SECRET) return { falhou: false, violacoes: [], saida: '' }
+    const linha = texto.split('\n').findIndex((l) => /^\s*(export\s+)?JWT_SECRET\s*=/.test(l)) + 1 || 1
+    return { falhou: false, violacoes: [{ arquivo, linha, mensagem: 'não pode trazer valor para JWT_SECRET' }], saida: '' }
+  } catch (erro) {
+    return { falhou: true, violacoes: [], saida: String(erro) }
+  }
+}
+
+// Os nomes que um arquivo importa de um módulo: Map de nome local para nome importado ('*' é o módulo inteiro).
+function nomesImportados(ts, nos, ehModulo) {
+  const nomes = new Map()
+  for (const no of nos.filter((n) => ts.isImportDeclaration(n) && n.importClause && ehModulo(n.moduleSpecifier.text))) {
+    const { name, namedBindings } = no.importClause
+    if (name) nomes.set(name.text, '*')
+    if (namedBindings && ts.isNamespaceImport(namedBindings)) nomes.set(namedBindings.name.text, '*')
+    if (namedBindings && ts.isNamedImports(namedBindings)) {
+      for (const { name: local, propertyName } of namedBindings.elements) {
+        const importado = (propertyName ?? local).text
+        nomes.set(local.text, importado === 'default' ? '*' : importado)
+      }
+    }
+  }
+  return nomes
+}
+
+// Todo token é assinado e conferido com o env.JWT_SECRET de config/env.ts, escrito direto na chamada.
+// Fora dali, nem JWT_SECRET nem o jsonwebtoken podem ser guardados ou repassados: dali em diante não dá para verificar.
+const tokensComSegredoDoAmbiente = varrer('src', ({ ts, pasta, caminho, arquivo, nos, options }) => {
+  const config = `${pasta}/src/config/env.ts`
+  const violacoes = []
+  const acusar = (no, mensagem) => violacoes.push({ linha: linhaDe(no), mensagem })
+
+  const envs = nomesImportados(ts, nos, (modulo) => destinoDoImport(ts, caminho, modulo, options) === config)
+  const jwts = nomesImportados(ts, nos, (modulo) => modulo === 'jsonwebtoken')
+  const chamadas = new Map(nos.filter(ts.isCallExpression).map((no) => [semEnvelope(ts, no.expression), no]))
+  const segredosDiretos = new Set()
+
+  const conferirChamada = (funcao) => {
+    const segredo = chamadas.get(funcao)?.arguments[1]
+    const lido = segredo && membroLido(ts, segredo)
+    if (lido?.nome === 'JWT_SECRET' && envs.get(lido.objeto.getText()) === 'env') {
+      segredosDiretos.add(segredo.name ?? segredo.argumentExpression)
+    } else {
+      acusar(funcao, `${funcao.getText()} tem de ser chamado direto, com env.JWT_SECRET de ${config} como segredo`)
+    }
+  }
+
+  for (const no of nos) {
+    const modulo = moduloImportado(ts, no)
+    if (modulo && ts.isStringLiteralLike(modulo) && /(^|node_modules\/)jsonwebtoken(\/|$)/.test(modulo.text)) {
+      const direto = ts.isImportDeclaration(no) && modulo.text === 'jsonwebtoken'
+      if (!direto && !ts.isImportTypeNode(no)) acusar(no, "jsonwebtoken só entra por import estático de 'jsonwebtoken'")
+    }
+    if (!ts.isIdentifier(no) || !jwts.has(no.text)) continue
+    const exportado = ts.isExportSpecifier(no.parent) && !no.parent.parent.parent.moduleSpecifier
+    if (!exportado && !usaValor(ts, no)) continue
+    const importado = jwts.get(no.text)
+    const lido = membroLido(ts, no.parent)
+    if (importado === '*' && lido?.objeto === no && lido.nome !== null && lido.nome !== 'default') {
+      if (/^(sign|verify)$/.test(lido.nome)) conferirChamada(no.parent)
+    } else if (importado === '*') {
+      acusar(no, 'o jsonwebtoken não pode ser guardado nem repassado')
+    } else if (/^(sign|verify)$/.test(importado)) {
+      conferirChamada(no)
+    }
+  }
+
+  if (arquivo !== config) {
+    for (const no of nos) {
+      const cita = (ts.isIdentifier(no) || ts.isStringLiteralLike(no)) && no.text === 'JWT_SECRET'
+      if (cita && !segredosDiretos.has(no)) {
+        acusar(no, `JWT_SECRET só é definido em ${config} e só é usado direto em sign e verify`)
+      }
+    }
+  }
+  return violacoes
+})
+
 // O Prisma pelo nome ou por caminho até o node_modules (.prisma/client é o client gerado), e os repositórios.
 const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositories(\/|\.|$)/
 
@@ -269,6 +406,10 @@ const REGRAS = [
   { id: 'G4', nome: 'camada HTTP sem acesso ao banco', pastas: ['api'], verificar: fronteira('src/http', BANCO) },
   { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
   { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
+  // G11 é regra própria do Balcão; a motivação está no README.
+  { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
+  { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
+  { id: 'G11', nome: '.env.example sem segredo', pastas: ['api'], verificar: exemploSemSegredo },
 ]
 
 const execucoes = REGRAS.flatMap((regra) => regra.pastas.map((pasta) => ({ regra, pasta })))
