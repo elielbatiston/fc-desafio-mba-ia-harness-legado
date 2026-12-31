@@ -1,7 +1,10 @@
+import { Reply, User } from '@prisma/client'
 import { prisma } from './prisma'
 
+export type ReplyWithAuthor = Reply & { author: Pick<User, 'id' | 'name' | 'role'> }
+
 export interface ReplyRepository {
-  create(data: { ticketId: string; authorId: string; body: string }): Promise<any>
+  create(data: { ticketId: string; authorId: string; body: string }): Promise<ReplyWithAuthor>
 }
 
 export class PrismaReplyRepository implements ReplyRepository {

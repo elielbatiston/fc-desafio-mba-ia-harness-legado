@@ -18,8 +18,8 @@ export class AttachmentService {
     private tickets: TicketService,
   ) {}
 
-  async upload(req: Request, ticketId: string) {
-    const user: CurrentUser = (req as any).user
+  async upload(req: Pick<Request, 'file'> & { user: CurrentUser }, ticketId: string) {
+    const user = req.user
     await this.tickets.getById(user, ticketId)
 
     const file = req.file
@@ -54,7 +54,7 @@ export class AttachmentService {
     }
     try {
       await this.tickets.getById(user, attachment.ticketId)
-    } catch (err) {
+    } catch {
       throw new HttpError(404, 'not_found', 'Anexo não encontrado')
     }
     return { attachment, filePath: path.join(uploadDir, attachment.storedName) }
