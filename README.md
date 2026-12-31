@@ -90,6 +90,7 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G1: tipos, em `api/` e em `web/`.
 - G2: lint, em `api/` e em `web/`.
 - G3: testes unitários da API (`api/src/**/*.test.ts`). Teste desligado com `skip`, `todo` ou `only` também conta como violação.
+- G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()` e `import()`. `import()` ou `require()` com caminho calculado também conta como violação.
 
 ## Testes
 
