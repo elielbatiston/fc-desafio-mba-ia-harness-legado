@@ -95,7 +95,7 @@ node scripts/gates.mjs
 
 Roda todas as verificações, sem parar na primeira falha, e termina com uma linha por regra e arquivo violado (ex.: `G1 api/src/main.ts`). Sai com código 1 se houver violação. Regras cobertas até agora:
 
-- G1: tipos, em `api/` e em `web/`.
+- G1: tipos, em `api/` e em `web/`. Comentário que esconde erro de tipo (`@ts-expect-error`, mesmo com descrição, `@ts-ignore` e `@ts-nocheck`) também conta como violação.
 - G2: lint, em `api/` e em `web/`.
 - G3: testes unitários da API (`api/src/**/*.test.ts`). Teste desligado com `skip`, `todo` ou `only` também conta como violação.
 - G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()` e `import()`. `import()` ou `require()` com caminho calculado também conta como violação.
@@ -125,15 +125,18 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - *`includeEntryExports`.* Sem ele, export morto em `main.ts` passa. Pelo mesmo motivo, os plugins do Vite e do Vitest não escolhem as entradas.
 - *Uma segunda passada sem os testes.* Todo serviço tem teste, então um serviço que a API deixou de usar pareceria em uso para sempre.
 - *Sem supressão.* As tags `@public`, `@beta` e `@alias`, em qualquer comentário, escondem um export do knip, e por isso o gate as acusa. O arquivo de supressões dele é ignorado.
+- *Dependência opcional não ganha isenção.* O knip dá como usada qualquer dependência que outra instalada aceita como opcional. Com isso, `terser` e `esbuild` no front (o Vite aceita) e `jiti` na API (o ESLint aceita) passavam sem ninguém usar. Ele também dá como usados `sass`, `less` e `stylus` só por estarem instalados (o gate exige um arquivo `.scss`, `.less` ou `.styl`), e nunca acusa `@types/jest` nem `@types/bun`. Não há opção para mudar isso, então o gate ajusta o knip antes de rodar. O ajuste usa peças internas dele: se uma versão nova as mudar, a G10 falha e avisa, em vez de deixar passar.
 - *Uma única exceção:* o `export default` do `vite.config.ts`, que quem lê é o próprio Vite.
 
 **Os limites.**
 
 - Export usado só por teste é aceito, desde que o arquivo esteja em uso.
 - O knip não acusa um tipo que aparece na assinatura de outro export em uso, mesmo que ninguém o importe.
+- `@types/node` sem uso não é acusado: o knip não distingue quem usa os tipos do Node.
+- Dependência opcional que outra ferramenta carrega sozinha, sem import nem configuração que a cite, pode ser acusada mesmo em uso. Hoje não há nenhuma assim.
 - Um `ignore` novo no `knip.json` esconderia violações sem o gate perceber. Mudança nesse arquivo pede revisão.
 
-**Como corrigir.** Apague o que não tem uso. Se só o próprio arquivo usa, tire o `export`. Para dependência, rode `npm uninstall <nome>` na pasta. Para ver só esta regra, rode `npx knip` em `api/` ou em `web/`; a segunda passada é `npx knip --production --include files`.
+**Como corrigir.** Apague o que não tem uso. Se só o próprio arquivo usa, tire o `export`. Para dependência, rode `npm uninstall <nome>` na pasta. Para ver só esta regra, rode `npx knip` em `api/` ou em `web/`; a segunda passada é `npx knip --production --include files`. As dependências opcionais sem uso só aparecem em `node scripts/gates.mjs`.
 
 ### Regra própria G11: segredo do JWT
 

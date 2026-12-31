@@ -6,7 +6,7 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseEnv, stripVTControlCharacters } from 'node:util'
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -270,9 +270,47 @@ const SEM_USO = {
   namespaceMembers: 'membro de namespace exportado',
 }
 
+// O knip dá como usada a dependência que outra instalada aceita como opcional (o Vite aceita sass, terser, esbuild...),
+// dá como usado o compilador de estilo (sass, less, stylus) só por estar instalado e nunca acusa @types/jest nem @types/bun.
+// Ele não tem opção para isso, então o ajuste entra antes de ele rodar.
+// Usa peças internas do knip: se uma versão nova mudar alguma, ele sai sem JSON, e o gate falha em vez de deixar passar.
+const KNIP_SEM_ISENCAO = `
+  import { readdirSync } from 'node:fs'
+  import { extname } from 'node:path'
+  const { DependencyDeputy } = await import(new URL('DependencyDeputy.js', process.env.KNIP_DIST))
+  const { IGNORE_DEFINITELY_TYPED } = await import(new URL('constants.js', process.env.KNIP_DIST))
+  const { builtInCompilers } = await import(new URL('compilers/index.js', process.env.KNIP_DIST))
+  for (const nome of ['jest', 'bun']) IGNORE_DEFINITELY_TYPED.delete(nome)
+
+  const itens = readdirSync('.', { withFileTypes: true }).filter((i) => !['node_modules', 'dist'].includes(i.name))
+  const nomes = itens.flatMap((i) => (i.isDirectory() ? readdirSync(i.name, { recursive: true }) : [i.name]))
+  const extensoes = new Set(nomes.map((nome) => extname(nome)))
+  for (const compilador of builtInCompilers) {
+    if (!Array.isArray(compilador.dependencies)) throw new Error('o knip mudou por dentro: builtInCompilers')
+    if (!compilador.extensions.some((e) => extensoes.has(e))) compilador.dependencies = []
+  }
+
+  const original = DependencyDeputy.prototype.setHostDependencies
+  let aplicado = false
+  DependencyDeputy.prototype.setHostDependencies = function (pasta, quemPede) {
+    for (const [nome, pacotes] of quemPede) {
+      if (pacotes.some((p) => typeof p.isPeerOptional !== 'boolean')) throw new Error('o knip mudou por dentro: isPeerOptional')
+      quemPede.set(nome, pacotes.filter((p) => !p.isPeerOptional))
+    }
+    aplicado = true
+    return original.call(this, pasta, quemPede)
+  }
+  process.on('exit', () => {
+    if (!aplicado) console.log('o knip mudou por dentro: setHostDependencies não foi chamado')
+  })
+`
+
 async function knip(pasta, tipos, ...args) {
   const opcoes = ['--no-progress', '--no-suppressions', '--reporter', 'json', '--include', tipos]
-  const { falhou, stdout, stderr } = await rodar(pasta, 'knip/bin/knip.js', [...opcoes, ...args])
+  // Só a passada que cobra dependência precisa do ajuste.
+  const ajuste = tipos.includes('dependencies') ? ['--import', `data:text/javascript,${encodeURIComponent(KNIP_SEM_ISENCAO)}`] : []
+  const env = { ...process.env, KNIP_DIST: pathToFileURL(path.join(RAIZ, pasta, 'node_modules/knip/dist/')).href }
+  const { falhou, stdout, stderr } = await node(pasta, [...ajuste, 'node_modules/knip/bin/knip.js', ...opcoes, ...args], env)
   let problemas
   try {
     problemas = JSON.parse(stdout).issues
@@ -313,15 +351,22 @@ async function semUso(pasta) {
   }
 }
 
-// Estas tags, em qualquer tipo de comentário, fazem o knip ignorar um export: são comentário de supressão, que não vale.
-const semTagQueEsconde = varrer('.', ({ nos: [fonte] }) =>
-  [...fonte.text.matchAll(/\/\*[\s\S]*?\*\/|\/\/.*/g)].flatMap((comentario) =>
-    [...comentario[0].matchAll(/@(public|beta|alias)\b/g)].map((tag) => ({
-      linha: fonte.getLineAndCharacterOfPosition(comentario.index + tag.index).line + 1,
-      mensagem: `${tag[0]} esconde do knip um export sem uso`,
-    })),
-  ),
-)
+// Nenhum comentário, de qualquer tipo, traz uma das marcas de `padrao`: são comentário de supressão, que não vale.
+function semComentario(padrao, motivo) {
+  return varrer('.', ({ nos: [fonte] }) =>
+    [...fonte.text.matchAll(/\/\*[\s\S]*?\*\/|\/\/.*/g)].flatMap((comentario) =>
+      [...comentario[0].matchAll(padrao)].map((marca) => ({
+        linha: fonte.getLineAndCharacterOfPosition(comentario.index + marca.index).line + 1,
+        mensagem: `${marca[0]} ${motivo}`,
+      })),
+    ),
+  )
+}
+
+// O lint aceita @ts-expect-error com descrição, e o TypeScript não mostra o erro que qualquer uma delas cobre.
+const semSupressaoDeTipo = semComentario(/@ts-(expect-error|ignore|nocheck)\b/g, 'esconde erro de tipo')
+
+const semTagQueEsconde = semComentario(/@(public|beta|alias)\b/g, 'esconde do knip um export sem uso')
 
 // Leitura de membro: `x.nome`, `x?.nome`, `x['nome']` ou `typeof x.nome` em posição de tipo.
 // O nome é null quando é calculado (`x[chave]`). Undefined se o nó não lê membro nenhum.
@@ -541,6 +586,7 @@ const IMPORT_META = { objeto: 'import.meta', ehObjeto: ehImportMeta }
 
 const REGRAS = [
   { id: 'G1', nome: 'tipos', pastas: ['api', 'web'], verificar: tipos },
+  { id: 'G1', nome: 'sem comentário que esconde erro de tipo', pastas: ['api', 'web'], verificar: semSupressaoDeTipo },
   { id: 'G2', nome: 'lint', pastas: ['api', 'web'], verificar: lint },
   { id: 'G3', nome: 'testes unitários', pastas: ['api'], verificar: testes },
   { id: 'G4', nome: 'camada HTTP sem acesso ao banco', pastas: ['api'], verificar: fronteira('src/http', BANCO) },

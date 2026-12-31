@@ -42,7 +42,7 @@ docker-compose.yml
 - Se der EADDRINUSE, use `kill -9` no processo que está na porta e suba de novo.
 - Não crie arquivos novos sem necessidade.
 - Não instale bibliotecas novas sem perguntar antes.
-- Nunca use `any` nem comentário de supressão: o lint barra. Rode `npm run check` em `api/` e em `web/` para conferir tipos e lint, e `npm run fix` para aplicar as correções automáticas.
+- Nunca use `any` nem comentário de supressão, nem `@ts-expect-error` com descrição: `node scripts/gates.mjs` barra. Rode `npm run check` em `api/` e em `web/` para conferir tipos e lint, e `npm run fix` para aplicar as correções automáticas.
 - Para depurar, use `console.log`. Lembre de tirar antes de commitar.
 - Nunca apague arquivos que você não criou.
 
