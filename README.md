@@ -101,6 +101,7 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()` e `import()`. `import()` ou `require()` com caminho calculado também conta como violação.
 - G5: `process.env` só aparece em `api/src/config/`, e `import.meta.env` só em `web/src/config/`. Conta também quem chega no `env` por outro caminho: `process['env']`, `const { env } = process`, guardar ou repassar o `process`, `globalThis.process` e importar `node:process`. Ler outro membro direto, como `process.exit()`, pode.
 - G6: nada em `api/src/services/` importa `express`, `multer` nem módulo de `api/src/http/`, nas mesmas formas de import da G4. O serviço lança `DomainError` (`api/src/domain/errors.ts`), e `api/src/http/errors.ts` escolhe o status.
+- G7: o pacote `openai`, inclusive subcaminhos como `openai/resources`, só é importado em `api/src/integrations/`, nas mesmas formas de import da G4. Vale para o código de `api/` (`src/`, `prisma/` e `test/`) e de `web/src/`. Quem precisa da IA chama as funções de `api/src/integrations/ai-client.ts`.
 - G11: `JWT_SECRET` é obrigatório, tem 32 caracteres ou mais e é o único segredo que assina e confere tokens. É regra própria do Balcão, fora das dez do enunciado. A motivação e o exemplo de violação estão em [Regra própria G11](#regra-própria-g11-segredo-do-jwt).
 
 ### Regra própria G11: segredo do JWT
