@@ -57,7 +57,7 @@ docker-compose.yml
 
 ## Banco de dados
 
-- Sempre rode `npm run migrate` depois de alterar o `schema.prisma`.
+- Sempre rode `npm run migrate -- --name <nome_da_mudanca>` depois de alterar o `schema.prisma`. Ele cria a migration e aplica no banco. Sem mudança no schema, `npm run migrate` só aplica as pendentes.
 - Nunca edite uma migration que já foi aplicada.
 - Nunca rode a seed duas vezes no mesmo banco.
 - Se a seed falhar, rode `docker compose down -v` e comece tudo de novo.

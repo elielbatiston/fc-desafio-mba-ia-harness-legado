@@ -1,11 +1,13 @@
 // Roda os gates e termina com uma linha por regra e arquivo violado: "G1 api/src/x.ts".
 // Uso, da raiz do repositório: node scripts/gates.mjs
 import { execFile } from 'node:child_process'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { stripVTControlCharacters } from 'node:util'
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
-const PASTAS = ['api', 'web']
 
 function rodar(pasta, script, args) {
   const cwd = path.join(RAIZ, pasta)
@@ -58,12 +60,69 @@ async function lint(pasta) {
   return { falhou, violacoes, saida: stderr }
 }
 
+function resumir(texto) {
+  return stripVTControlCharacters(texto).replace(/\s+/g, ' ').trim().slice(0, 200)
+}
+
+function problemasDoArquivo({ status, message, assertionResults }) {
+  const problemas = []
+  for (const teste of assertionResults) {
+    const linha = teste.location?.line ?? 1
+    if (teste.status === 'failed') {
+      const [motivo] = (teste.failureMessages[0] ?? 'falhou').split('\n')
+      problemas.push({ linha, mensagem: `${teste.fullName}: ${resumir(motivo)}` })
+    } else if (teste.status !== 'passed' && status === 'passed') {
+      // skip e todo: o Vitest aprova, mas a regra exige que os testes rodem.
+      problemas.push({ linha, mensagem: `${teste.fullName}: o teste não roda (${teste.status})` })
+    }
+  }
+  // Import quebrado, erro de sintaxe ou hook que falha: o arquivo falha sem nenhum teste falhar.
+  if (status === 'failed' && problemas.length === 0) {
+    problemas.push({ linha: 1, mensagem: resumir(message) || 'falhou fora dos testes; rode npm test para ver o erro' })
+  }
+  return problemas
+}
+
+async function testes(pasta) {
+  const temporaria = await mkdtemp(path.join(os.tmpdir(), 'gates-'))
+  try {
+    const relatorio = path.join(temporaria, 'vitest.json')
+    const { falhou, stdout, stderr } = await rodar(pasta, 'vitest/vitest.mjs', [
+      'run',
+      '--reporter=dot',
+      '--reporter=json',
+      `--outputFile.json=${relatorio}`,
+      '--includeTaskLocation',
+      '--allowOnly=false',
+    ])
+    const saida = stripVTControlCharacters(stdout + stderr)
+    let arquivos
+    try {
+      arquivos = JSON.parse(await readFile(relatorio, 'utf8')).testResults
+    } catch {
+      // Sem relatório o Vitest nem chegou a rodar: o main trata como falha da ferramenta.
+      return { falhou: true, violacoes: [], saida }
+    }
+    const violacoes = arquivos.flatMap((a) =>
+      problemasDoArquivo(a).map((problema) => ({ arquivo: relativo(pasta, a.name), ...problema })),
+    )
+    // Erro fora de um teste (ex.: promise rejeitada sem await) só aparece no texto, não no JSON.
+    for (const [, arquivo] of saida.matchAll(/This error originated in "(.+?)" test file/g)) {
+      violacoes.push({ arquivo: relativo(pasta, arquivo), linha: 1, mensagem: 'erro não tratado durante os testes; rode npm test para ver' })
+    }
+    return { falhou, violacoes, saida }
+  } finally {
+    await rm(temporaria, { recursive: true, force: true })
+  }
+}
+
 const REGRAS = [
-  { id: 'G1', nome: 'tipos', verificar: tipos },
-  { id: 'G2', nome: 'lint', verificar: lint },
+  { id: 'G1', nome: 'tipos', pastas: ['api', 'web'], verificar: tipos },
+  { id: 'G2', nome: 'lint', pastas: ['api', 'web'], verificar: lint },
+  { id: 'G3', nome: 'testes unitários', pastas: ['api'], verificar: testes },
 ]
 
-const execucoes = REGRAS.flatMap((regra) => PASTAS.map((pasta) => ({ regra, pasta })))
+const execucoes = REGRAS.flatMap((regra) => regra.pastas.map((pasta) => ({ regra, pasta })))
 const resultados = await Promise.all(
   execucoes.map(async ({ regra, pasta }) => ({ regra, pasta, ...(await regra.verificar(pasta)) })),
 )
