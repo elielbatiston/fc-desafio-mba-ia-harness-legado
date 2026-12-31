@@ -119,14 +119,14 @@ async function testes(pasta) {
 }
 
 // O módulo citado por um nó, em qualquer forma de import: estático, só de tipo, export from,
-// import(), require() e import('...') em posição de tipo. Undefined se o nó não importa nada.
+// import(), require(), import.meta.glob() (do Vite) e import('...') em posição de tipo. Undefined se o nó não importa nada.
 function moduloImportado(ts, no) {
   if (ts.isImportDeclaration(no) || ts.isExportDeclaration(no)) return no.moduleSpecifier
   if (ts.isExternalModuleReference(no)) return no.expression
   if (ts.isImportTypeNode(no)) return ts.isLiteralTypeNode(no.argument) ? no.argument.literal : no.argument
   if (ts.isCallExpression(no)) {
     const dinamico = no.expression.kind === ts.SyntaxKind.ImportKeyword
-    if (dinamico || /^(module\.)?require(\.resolve)?$/.test(no.expression.getText())) return no.arguments[0]
+    if (dinamico || /^((module\.)?require(\.resolve)?|import\.meta\.glob)$/.test(no.expression.getText())) return no.arguments[0]
   }
   return undefined
 }
@@ -153,6 +153,7 @@ function destinoDoImport(ts, arquivo, texto, opcoes) {
 }
 
 // Lê cada arquivo de código de `<pasta>/<origem>` com o TypeScript da própria pasta e junta o que `inspecionar` acusar.
+// Dependências e build (node_modules/ e dist/, fora do Git) não são código do projeto.
 function varrer(origem, inspecionar) {
   return async (pasta) => {
     try {
@@ -164,6 +165,7 @@ function varrer(origem, inspecionar) {
       const violacoes = []
       for (const nome of nomes.filter((n) => /\.[cm]?[jt]sx?$/.test(n))) {
         const caminho = path.join(base, origem, nome)
+        if (/^(node_modules|dist)[\\/]/.test(path.relative(base, caminho))) continue
         const fonte = ts.createSourceFile(caminho, await readFile(caminho, 'utf8'), ts.ScriptTarget.Latest, true)
         const arquivo = relativo('.', caminho)
         const nos = todosOsNos(ts, fonte)
@@ -181,7 +183,16 @@ function varrer(origem, inspecionar) {
 function fronteira(origem, proibido, exceto) {
   return varrer(origem, ({ ts, pasta, caminho, arquivo, nos, options }) => {
     if (exceto && arquivo.startsWith(exceto)) return []
-    return nos.flatMap((no) => {
+    const mensagem = (destino) =>
+      exceto ? `só ${exceto} pode importar ${destino}` : `${path.posix.join(pasta, origem)}/ não pode importar ${destino}`
+    // `/// <reference path="..." />` traz o arquivo para a compilação sem nenhum nó de import.
+    const [fonte] = nos
+    const referencias = fonte.referencedFiles.flatMap(({ fileName, pos }) => {
+      const destino = relativo('.', path.resolve(path.dirname(caminho), fileName))
+      if (!proibido.test(destino)) return []
+      return [{ linha: fonte.getLineAndCharacterOfPosition(pos).line + 1, mensagem: mensagem(destino) }]
+    })
+    const imports = nos.flatMap((no) => {
       const modulo = moduloImportado(ts, no)
       if (!modulo) return []
       const linha = linhaDe(modulo)
@@ -190,8 +201,9 @@ function fronteira(origem, proibido, exceto) {
       }
       const destino = destinoDoImport(ts, caminho, modulo.text, options)
       if (!proibido.test(destino)) return []
-      return [{ linha, mensagem: exceto ? `só ${exceto} pode importar ${destino}` : `${pasta}/${origem}/ não pode importar ${destino}` }]
+      return [{ linha, mensagem: mensagem(destino) }]
     })
+    return [...referencias, ...imports]
   })
 }
 
@@ -405,6 +417,9 @@ const HTTP = /(^|node_modules\/)(@types\/)?(express|express-serve-static-core|mu
 const OPENAI = /(^|node_modules\/)openai(\/|$)/
 const INTEGRACOES = 'api/src/integrations/'
 
+// Os arquivos de api/, por caminho ou pelo nome do pacote, caso ele vire dependência `file:../api`.
+const API = /^(api|balcao-api)(\/|$)/
+
 const PROCESS = { objeto: 'process', ehObjeto: ehProcess, modulo: /^(node:)?process$/ }
 const IMPORT_META = { objeto: 'import.meta', ehObjeto: ehImportMeta }
 
@@ -419,6 +434,7 @@ const REGRAS = [
   { id: 'G7', nome: 'openai só em integrations/', pastas: ['api', 'web'], verificar: fronteira('src', OPENAI, INTEGRACOES) },
   { id: 'G7', nome: 'seed sem openai', pastas: ['api'], verificar: fronteira('prisma', OPENAI) },
   { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },
+  { id: 'G8', nome: 'front sem arquivos da API', pastas: ['web'], verificar: fronteira('.', API) },
   // G11 é regra própria do Balcão; a motivação está no README.
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
