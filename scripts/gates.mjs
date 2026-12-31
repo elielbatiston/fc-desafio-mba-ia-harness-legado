@@ -190,15 +190,20 @@ function fronteira(origem, proibido, exceto) {
     if (exceto && arquivo.startsWith(exceto)) return []
     const mensagem = (destino) =>
       exceto ? `só ${exceto} pode importar ${destino}` : `${path.posix.join(pasta, origem)}/ não pode importar ${destino}`
-    // `/// <reference path="..." />` traz o arquivo para a compilação sem nenhum nó de import.
+    // `/// <reference path="..." />` e `/// <reference types="..." />` trazem tipos para a compilação sem nenhum nó de import.
     const [fonte] = nos
-    const referencias = fonte.referencedFiles.flatMap(({ fileName, pos }) => {
-      const destino = relativo('.', path.resolve(path.dirname(caminho), fileName))
+    const citados = [
+      ...fonte.referencedFiles.map((r) => ({ ...r, destino: relativo('.', path.resolve(path.dirname(caminho), r.fileName)) })),
+      ...fonte.typeReferenceDirectives.map((r) => ({ ...r, destino: destinoDoImport(ts, caminho, r.fileName, options) })),
+    ]
+    const referencias = citados.flatMap(({ destino, pos }) => {
       if (!proibido.test(destino)) return []
       return [{ linha: fonte.getLineAndCharacterOfPosition(pos).line + 1, mensagem: mensagem(destino) }]
     })
     const imports = nos.flatMap((no) => {
-      const modulo = moduloImportado(ts, no)
+      // `declare module 'express'` não importa nada, mas estende os tipos do módulo.
+      const estendido = ts.isModuleDeclaration(no) && ts.isStringLiteral(no.name) ? no.name : undefined
+      const modulo = estendido ?? moduloImportado(ts, no)
       if (!modulo) return []
       if (!ts.isStringLiteralLike(modulo)) return [caminhoCalculado(modulo)]
       const destino = destinoDoImport(ts, caminho, modulo.text, options)
@@ -208,6 +213,13 @@ function fronteira(origem, proibido, exceto) {
     return [...referencias, ...imports]
   })
 }
+
+// Os pacotes de tipos do Express e do multer declaram o namespace global `Express`: `Express.Multer.File` compila sem import.
+const semTipoGlobalDoExpress = varrer('src/services', ({ ts, nos }) =>
+  nos
+    .filter((no) => ts.isIdentifier(no) && no.text === 'Express')
+    .map((no) => ({ linha: linhaDe(no), mensagem: 'api/src/services/ não pode usar os tipos globais do Express' })),
+)
 
 // O menor caminho de imports que sai de `inicio` e volta a ele. Undefined se não há ciclo.
 function menorCiclo(imports, inicio) {
@@ -593,6 +605,7 @@ const REGRAS = [
   { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
   { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
   { id: 'G6', nome: 'serviços sem camada HTTP', pastas: ['api'], verificar: fronteira('src/services', HTTP) },
+  { id: 'G6', nome: 'serviços sem tipo global do Express', pastas: ['api'], verificar: semTipoGlobalDoExpress },
   { id: 'G7', nome: 'openai só em integrations/', pastas: ['api', 'web'], verificar: fronteira('src', OPENAI, INTEGRACOES) },
   { id: 'G7', nome: 'seed sem openai', pastas: ['api'], verificar: fronteira('prisma', OPENAI) },
   { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },

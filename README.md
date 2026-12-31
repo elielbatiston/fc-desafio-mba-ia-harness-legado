@@ -98,14 +98,31 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G1: tipos, em `api/` e em `web/`. Comentário que esconde erro de tipo (`@ts-expect-error`, mesmo com descrição, `@ts-ignore` e `@ts-nocheck`) também conta como violação.
 - G2: lint, em `api/` e em `web/`.
 - G3: testes unitários da API (`api/src/**/*.test.ts`). Teste desligado com `skip`, `todo` ou `only` também conta como violação.
-- G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()` e `import()`. `import()` ou `require()` com caminho calculado também conta como violação.
+- G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()`, `import()`, `/// <reference>` e `declare module`. `import()` ou `require()` com caminho calculado também conta como violação.
 - G5: `process.env` só aparece em `api/src/config/`, e `import.meta.env` só em `web/src/config/`. Conta também quem chega no `env` por outro caminho: `process['env']`, `const { env } = process`, guardar ou repassar o `process`, `globalThis.process` e importar `node:process`. Ler outro membro direto, como `process.exit()`, pode.
-- G6: nada em `api/src/services/` importa `express`, `multer` nem módulo de `api/src/http/`, nas mesmas formas de import da G4. O serviço lança `DomainError` (`api/src/domain/errors.ts`), e `api/src/http/errors.ts` escolhe o status.
+- G6: nada em `api/src/services/` importa `express`, `multer` nem módulo de `api/src/http/`, nas mesmas formas de import da G4, nem usa os tipos globais do Express, como `Express.Multer.File` (veja [Imports só de tipo](#imports-só-de-tipo-g6-e-g8)). O serviço lança `DomainError` (`api/src/domain/errors.ts`), e `api/src/http/errors.ts` escolhe o status.
 - G7: o pacote `openai`, inclusive subcaminhos como `openai/resources`, só é importado em `api/src/integrations/`, nas mesmas formas de import da G4. Vale para o código de `api/` (`src/`, `prisma/` e `test/`) e de `web/src/`. Quem precisa da IA chama as funções de `api/src/integrations/ai-client.ts`.
-- G8: nada em `web/` importa arquivos de `api/`, inclusive imports só de tipo, nas mesmas formas de import da G4, mais `import.meta.glob()` e `/// <reference path>`. Vale também para os arquivos fora de `src/`, como `vite.config.ts`. O front descreve as respostas da API com os próprios tipos, em `web/src/api/`.
-- G9: nenhum import circular em `api/src/` nem em `web/src/`, nas mesmas formas de import da G8, fora `/// <reference path>`. Import só de tipo também conta, assim como arquivo que importa a si mesmo e ciclo que passa por fora de `src/` (ex.: `api/test/`). A saída mostra o caminho completo do ciclo. O que dois serviços compartilham vai para `api/src/domain/`.
+- G8: nada em `web/` importa arquivos de `api/`, inclusive imports só de tipo, nas mesmas formas de import da G4, mais `import.meta.glob()`. Vale também para os arquivos fora de `src/`, como `vite.config.ts`. O front descreve as respostas da API com os próprios tipos, em `web/src/api/`.
+- G9: nenhum import circular em `api/src/` nem em `web/src/`, nas mesmas formas de import da G8, fora `/// <reference>` e `declare module`. Import só de tipo também conta, assim como arquivo que importa a si mesmo e ciclo que passa por fora de `src/` (ex.: `api/test/`). A saída mostra o caminho completo do ciclo. O que dois serviços compartilham vai para `api/src/domain/`.
 - G10: nenhum arquivo, export (inclusive de tipo) ou dependência declarada sem uso em `api/` e em `web/`. Conta também o arquivo que só o próprio teste usa. Para dependência, a linha traz o nome dela (ex.: `G10 api/package.json lodash`). Quem verifica é o knip, e a justificativa está em [Por que o knip (G10)](#por-que-o-knip-g10).
 - G11: `JWT_SECRET` é obrigatório, tem 32 caracteres ou mais e é o único segredo que assina e confere tokens. É regra própria do Balcão, fora das dez do enunciado. A motivação e o exemplo de violação estão em [Regra própria G11](#regra-própria-g11-segredo-do-jwt).
+
+### Imports só de tipo (G6 e G8)
+
+**O problema.** `import type` some na compilação, então uma verificação que olhasse o JavaScript gerado não veria nada. Mas a dependência existe: um serviço que recebe o `Request` do Express só serve para HTTP, e um front que usa os tipos de `api/` quebra quando a API muda por dentro.
+
+**A decisão.**
+
+- *Ler o código-fonte, e não o resultado da compilação.* `scripts/gates.mjs` usa o parser do TypeScript que já está instalado em cada pasta. Nele, `import type { X }`, `import { type X }`, `export type`, `import type X = require()` e `import('...').X` ainda existem, e o gate trata todos como import comum.
+- *Contar também o que traz tipos sem ser import.* `/// <reference path>`, `/// <reference types>` e `declare module '...'` criam a mesma dependência. A checagem é a mesma na G4, na G6, na G7 e na G8.
+- *Barrar os tipos globais do Express nos serviços.* `@types/express` e `@types/multer` declaram um namespace global, e com isso `Express.Request` e `Express.Multer.File` compilam sem import nenhum. O enunciado só fala em importar, mas o serviço ficaria preso ao Express do mesmo jeito.
+
+**Os limites.**
+
+- A G6 acusa qualquer uso do nome `Express` em `api/src/services/`, mesmo que seja um tipo do próprio Balcão. Se isso acontecer, escolha outro nome.
+- O gate olha o que cada arquivo cita diretamente. Se um arquivo de `api/src/domain/` repassar um tipo do Express, o serviço que o importar não é acusado.
+
+**Como corrigir.** No serviço, declare um tipo com só os campos que ele usa, e deixe a rota montar esse objeto. No front, descreva a resposta em `web/src/api/`.
 
 ### Por que o knip (G10)
 
