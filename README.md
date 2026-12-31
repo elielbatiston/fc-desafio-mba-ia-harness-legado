@@ -65,6 +65,28 @@ Abra http://localhost:5173.
 
 Por padrão a API usa o modo fake (`AI_MODE=fake` no `.env`), que classifica os chamados por palavras-chave e não precisa de chave nenhuma. Para usar a OpenAI, coloque `AI_MODE=openai` e preencha `OPENAI_API_KEY`.
 
+## Tipos e lint
+
+Dentro de `api/` ou de `web/`:
+
+```bash
+npm run check
+npm run fix
+```
+
+- `check` roda o TypeScript e o ESLint sem alterar nada. Qualquer erro ou warning faz o comando falhar.
+- `fix` aplica as correções automáticas do ESLint, lista o que sobrou e, com o lint limpo, confere os tipos. Erro de tipo, `any` e variável sem uso não têm correção automática: o comando aponta o arquivo e a linha, e a correção é manual.
+
+### Gates
+
+Na raiz do projeto, com as dependências de `api/` e de `web/` instaladas:
+
+```bash
+node scripts/gates.mjs
+```
+
+Roda todas as verificações em `api/` e em `web/`, sem parar na primeira falha, e termina com uma linha por regra e arquivo violado (ex.: `G1 api/src/main.ts`). Sai com código 1 se houver violação. Regras cobertas até agora: G1 (tipos) e G2 (lint).
+
 ## Testes
 
 **Unitários**, dentro de `api/` (não precisam de banco):
