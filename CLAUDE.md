@@ -53,6 +53,7 @@ docker-compose.yml
 - Erros sempre no formato `{"error": "...", "message": "..."}`.
 - Sempre teste a rota com `curl` antes de dizer que terminou.
 - Sempre reinicie a API depois de mudar o `.env`.
+- `JWT_SECRET` é obrigatório (32 caracteres ou mais) e nunca ganha valor padrão, nem no código nem no `.env.example`. O gate G11 barra.
 - O JWT dura 8 horas. Se o token expirar, faça login de novo.
 
 ## Banco de dados

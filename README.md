@@ -27,6 +27,14 @@ docker compose up -d
 cd api && npm install && cp .env.example .env
 ```
 
+Ainda em `api/`, gere o segredo que assina os tokens de login. Sem ele a API e o worker não sobem:
+
+```bash
+node -e "console.log('JWT_SECRET=' + require('crypto').randomBytes(32).toString('hex'))" >> .env
+```
+
+Se o seu `.env` é antigo e tem `JWT_SECRET=dev-secret`, apague essa linha antes de rodar o comando. Quem estava logado precisa entrar de novo.
+
 **3.** Ainda dentro de `api/`, rode as migrations e a seed:
 
 ```bash
@@ -92,6 +100,53 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G3: testes unitários da API (`api/src/**/*.test.ts`). Teste desligado com `skip`, `todo` ou `only` também conta como violação.
 - G4: nada em `api/src/http/` importa `@prisma/client` nem módulo de `api/src/repositories/`, inclusive imports só de tipo, `export from`, `require()` e `import()`. `import()` ou `require()` com caminho calculado também conta como violação.
 - G5: `process.env` só aparece em `api/src/config/`, e `import.meta.env` só em `web/src/config/`. Conta também quem chega no `env` por outro caminho: `process['env']`, `const { env } = process`, guardar ou repassar o `process`, `globalThis.process` e importar `node:process`. Ler outro membro direto, como `process.exit()`, pode.
+- G11: `JWT_SECRET` é obrigatório, tem 32 caracteres ou mais e é o único segredo que assina e confere tokens. É regra própria do Balcão, fora das dez do enunciado. A motivação e o exemplo de violação estão em [Regra própria G11](#regra-própria-g11-segredo-do-jwt).
+
+### Regra própria G11: segredo do JWT
+
+**O problema.** O token de login leva o id e o papel do usuário, e a API confia nele porque foi assinado com `JWT_SECRET`. Quando a variável faltava, a API usava `'dev-secret'` sem avisar. O `.env.example` trazia o mesmo valor, então quem seguia o README também ficava com ele. Como esse texto está no repositório, qualquer pessoa podia assinar um token com `role: 'admin'` e entrar como admin, sem senha.
+
+**A decisão.**
+
+- *Falhar na partida, e não avisar no log.* Aviso passa despercebido, e o sistema parece funcionar. API parada alguém conserta antes de publicar.
+- *Em todo ambiente, e não só em produção.* Sem `NODE_ENV`, a API assume `development`. Uma exceção para desenvolvimento valeria também para o deploy que esqueceu essa variável.
+- *No mínimo 32 caracteres.* São 256 bits, o tamanho recomendado para a assinatura que usamos (HS256), e o mínimo já recusa `dev-secret`. O tamanho não garante que o segredo seja aleatório: use o comando do passo 2.
+- *Sem valor no `.env.example`.* Segredo versionado é segredo público.
+
+As rotas, os corpos e os status da API não mudam. Muda só a partida com configuração insegura.
+
+**O que o gate confere.**
+
+1. Carrega `api/src/config/env.ts` com segredo ausente, vazio, `dev-secret` e curto, em cada `NODE_ENV`, e exige que todos sejam recusados. Como executa o arquivo, pega qualquer forma de escrever um valor padrão.
+2. Em `api/src/`, `sign` e `verify` do `jsonwebtoken` só recebem `env.JWT_SECRET`, escrito direto na chamada, e `JWT_SECRET` não aparece em nenhum outro lugar.
+3. `api/.env.example` não traz valor para `JWT_SECRET`.
+
+**Como disparar o problema.** Há dois exemplos versionados em `kit-gates/violacoes/`: `G11-a-segredo-com-padrao` (o erro original) e `G11-b-token-com-segredo-fixo`. Com o `git status` limpo, na raiz, este comando planta um de cada vez, roda os gates e desfaz:
+
+```bash
+bash kit-gates/verificar.sh . "node scripts/gates.mjs" G11
+```
+
+Os dois têm de sair como `barrada`. Para ver a saída do gate com os próprios olhos, plante o erro original à mão:
+
+```bash
+cp kit-gates/violacoes/G11-a-segredo-com-padrao/arquivos/api/src/config/segredo-jwt.ts.modelo api/src/config/segredo-jwt.ts
+node scripts/gates.mjs
+```
+
+Os gates falham, e a lista final traz `G11 api/src/config/segredo-jwt.ts`. Desfaça com:
+
+```bash
+rm api/src/config/segredo-jwt.ts
+```
+
+Para ver a API se recusar a subir, rode em `api/`:
+
+```bash
+JWT_SECRET= npm start
+```
+
+Ela sai com erro e a mensagem `JWT_SECRET ausente ou com menos de 32 caracteres`.
 
 ## Testes
 
@@ -118,6 +173,7 @@ cd blackbox && npm install && npm test
 
 ## Problemas comuns
 
+- **A API ou o worker não sobe e cita `JWT_SECRET`**: falta o segredo no `api/.env`, ou ele é curto. Gere um com o comando do passo 2.
 - **Porta 4000 ocupada**: tem outra API rodando. Descubra o processo com `lsof -i :4000` e mate com `kill -9 <pid>`.
 - **Porta 5173 ocupada**: o Vite não troca de porta sozinho. Mate o processo que está nela, do mesmo jeito.
 - **Porta 5432 ocupada**: provavelmente tem um Postgres instalado na máquina. Pare ele (`sudo service postgresql stop`) antes do passo 1.
