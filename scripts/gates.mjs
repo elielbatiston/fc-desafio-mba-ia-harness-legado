@@ -396,6 +396,9 @@ const tokensComSegredoDoAmbiente = varrer('src', ({ ts, pasta, caminho, arquivo,
 // O Prisma pelo nome ou por caminho até o node_modules (.prisma/client é o client gerado), e os repositórios.
 const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositories(\/|\.|$)/
 
+// Express e multer, inclusive pelos pacotes de tipos, e a camada HTTP da API.
+const HTTP = /(^|node_modules\/)(@types\/)?(express|express-serve-static-core|multer)(\/|$)|^api\/src\/http(\/|\.|$)/
+
 const PROCESS = { objeto: 'process', ehObjeto: ehProcess, modulo: /^(node:)?process$/ }
 const IMPORT_META = { objeto: 'import.meta', ehObjeto: ehImportMeta }
 
@@ -406,6 +409,7 @@ const REGRAS = [
   { id: 'G4', nome: 'camada HTTP sem acesso ao banco', pastas: ['api'], verificar: fronteira('src/http', BANCO) },
   { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
   { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
+  { id: 'G6', nome: 'serviços sem camada HTTP', pastas: ['api'], verificar: fronteira('src/services', HTTP) },
   // G11 é regra própria do Balcão; a motivação está no README.
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },

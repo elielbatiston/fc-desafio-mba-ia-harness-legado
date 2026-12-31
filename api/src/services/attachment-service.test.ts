@@ -1,21 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import { AttachmentService } from './attachment-service'
 import { TicketService } from './ticket-service'
+import { DomainError } from '../domain/errors'
 import { CurrentUser, Ticket } from '../domain/ticket'
 import { NewAttachment } from '../repositories/attachment-repository'
-
-type UploadRequest = Parameters<AttachmentService['upload']>[0]
-
-function fakeFile(data: Pick<Express.Multer.File, 'size' | 'mimetype' | 'originalname' | 'buffer'>) {
-  return data as Express.Multer.File
-}
 
 function fakeTicketService(ticket: Pick<Ticket, 'id' | 'customerId'>) {
   return {
     getById: async (user: CurrentUser, id: string) => {
       if (id !== ticket.id || (user.role === 'customer' && user.id !== ticket.customerId)) {
-        const { HttpError } = await import('../http/errors')
-        throw new HttpError(404, 'not_found', 'Chamado não encontrado')
+        throw new DomainError('not_found', 'Chamado não encontrado')
       }
       return ticket
     },
@@ -32,29 +26,24 @@ const ticket = { id: 't1', customerId: 'c1' }
 describe('AttachmentService', () => {
   const service = new AttachmentService(fakeAttachments, fakeTicketService(ticket))
 
+  const owner: CurrentUser = { id: 'c1', role: 'customer' }
+  const otherCustomer: CurrentUser = { id: 'c2', role: 'customer' }
+
   it('exige arquivo', async () => {
-    const req: UploadRequest = { user: { id: 'c1', role: 'customer' } }
-    await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 422 })
+    await expect(service.upload(owner, 't1')).rejects.toMatchObject({ code: 'validation_error' })
   })
 
   it('recusa arquivo maior que 5 MB', async () => {
-    const req: UploadRequest = {
-      user: { id: 'c1', role: 'customer' },
-      file: fakeFile({ size: 5 * 1024 * 1024 + 1, mimetype: 'text/plain', originalname: 'a.txt', buffer: Buffer.from('') }),
-    }
-    await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 413, code: 'file_too_large' })
+    const file = { size: 5 * 1024 * 1024 + 1, mimetype: 'text/plain', originalname: 'a.txt', buffer: Buffer.from('') }
+    await expect(service.upload(owner, 't1', file)).rejects.toMatchObject({ code: 'file_too_large' })
   })
 
   it('recusa tipo não suportado', async () => {
-    const req: UploadRequest = {
-      user: { id: 'c1', role: 'customer' },
-      file: fakeFile({ size: 10, mimetype: 'image/gif', originalname: 'a.gif', buffer: Buffer.from('') }),
-    }
-    await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 415, code: 'unsupported_type' })
+    const file = { size: 10, mimetype: 'image/gif', originalname: 'a.gif', buffer: Buffer.from('') }
+    await expect(service.upload(owner, 't1', file)).rejects.toMatchObject({ code: 'unsupported_type' })
   })
 
   it('não deixa outro cliente enviar', async () => {
-    const req: UploadRequest = { user: { id: 'c2', role: 'customer' } }
-    await expect(service.upload(req, 't1')).rejects.toMatchObject({ status: 404 })
+    await expect(service.upload(otherCustomer, 't1')).rejects.toMatchObject({ code: 'not_found' })
   })
 })
