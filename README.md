@@ -106,6 +106,7 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G9: nenhum import circular em `api/src/` nem em `web/src/`, nas mesmas formas de import da G8, fora `/// <reference>` e `declare module`. Import só de tipo também conta, assim como arquivo que importa a si mesmo e ciclo que passa por fora de `src/` (ex.: `api/test/`). A saída mostra o caminho completo do ciclo. O que dois serviços compartilham vai para `api/src/domain/`.
 - G10: nenhum arquivo, export (inclusive de tipo) ou dependência declarada sem uso em `api/` e em `web/`. Conta também o arquivo que só o próprio teste usa. Para dependência, a linha traz o nome dela (ex.: `G10 api/package.json lodash`). Quem verifica é o knip, e a justificativa está em [Por que o knip (G10)](#por-que-o-knip-g10).
 - G11: `JWT_SECRET` é obrigatório, tem 32 caracteres ou mais e é o único segredo que assina e confere tokens. É regra própria do Balcão, fora das dez do enunciado. A motivação e o exemplo de violação estão em [Regra própria G11](#regra-própria-g11-segredo-do-jwt).
+- G12: em `api/src/`, `express` e `multer` só são importados em `api/src/http/`, nas mesmas formas de import da G4. Os tipos globais do Express seguem a mesma regra. Também é regra própria do Balcão. A motivação e os exemplos de violação estão em [Regra própria G12](#regra-própria-g12-express-só-na-camada-http).
 
 ### Imports só de tipo (G6 e G8)
 
@@ -120,7 +121,7 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 **Os limites.**
 
 - A G6 acusa qualquer uso do nome `Express` em `api/src/services/`, mesmo que seja um tipo do próprio Balcão. Se isso acontecer, escolha outro nome.
-- O gate olha o que cada arquivo cita diretamente. Se um arquivo de `api/src/domain/` repassar um tipo do Express, o serviço que o importar não é acusado.
+- A G6 olha o que cada serviço cita diretamente. Se um arquivo de `api/src/domain/` repassar um tipo do Express, quem é acusado é esse arquivo, pela [G12](#regra-própria-g12-express-só-na-camada-http), e não o serviço que o importa.
 
 **Como corrigir.** No serviço, declare um tipo com só os campos que ele usa, e deixe a rota montar esse objeto. No front, descreva a resposta em `web/src/api/`.
 
@@ -200,6 +201,40 @@ JWT_SECRET= npm start
 ```
 
 Ela sai com erro e a mensagem `JWT_SECRET ausente ou com menos de 32 caracteres`.
+
+### Regra própria G12: Express só na camada HTTP
+
+**O problema.** A G6 impede um serviço de importar o Express, mas só olha o que o próprio serviço cita. Bastava um arquivo de outra pasta repassar o tipo para o serviço voltar a depender do Express sem ninguém ver:
+
+```ts
+// api/src/domain/requisicao.ts
+export type { Request } from 'express'
+
+// api/src/services/x.ts: para a G6, é só um import do domínio
+import type { Request } from '../domain/requisicao'
+```
+
+O worker também usa os serviços, o domínio e os repositórios, e nele não existe requisição HTTP. O que depende do Express não serve para ele.
+
+**A decisão.**
+
+- *Barrar onde o Express entra, e não seguir o caminho do tipo.* Se só `api/src/http/` pode importar o Express, nenhuma outra pasta tem o que repassar. A saída aponta o arquivo que precisa mudar, e não o serviço, que só recebeu o tipo.
+- *Valer para toda a `api/src/`.* Serviços também importam de `repositories/` e de `config/`, e o repasse funcionaria por lá do mesmo jeito.
+- *Manter a G6.* Ela é do enunciado e cobre também os módulos de `api/src/http/`. Um serviço que importa o Express aparece nas duas regras.
+
+Nenhum arquivo precisou mudar: o código já respeitava a regra quando ela foi criada. Ela existe para continuar assim.
+
+**O limite.** Qualquer uso do nome `Express` fora de `api/src/http/` é acusado, como na G6.
+
+**Como disparar o problema.** Há dois exemplos versionados em `kit-gates/violacoes/`: `G12-a-dominio-repassa-tipo` (o caso acima) e `G12-b-repositorio-com-tipo-global`. Com o `git status` limpo, na raiz:
+
+```bash
+bash kit-gates/verificar.sh . "node scripts/gates.mjs" G12
+```
+
+Os dois têm de sair como `barrada`.
+
+**Como corrigir.** Declare no domínio um tipo com só os campos necessários, e deixe a rota montar esse objeto a partir da requisição.
 
 ## Testes
 

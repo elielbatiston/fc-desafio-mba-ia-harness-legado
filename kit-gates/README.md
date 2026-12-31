@@ -1,6 +1,6 @@
 # Kit de teste dos gates
 
-Este kit testa os seus gates. Ele planta violações das invariantes G1 a G10 (e das regras próprias do Balcão, nas pastas `G11-*`), uma de cada vez, roda o seu comando de gates, confere se a violação aparece na lista final e desfaz tudo.
+Este kit testa os seus gates. Ele planta violações das invariantes G1 a G10 (e das regras próprias do Balcão, nas pastas `G11-*` e `G12-*`), uma de cada vez, roda o seu comando de gates, confere se a violação aparece na lista final e desfaz tudo.
 
 ## Pré-requisitos
 
