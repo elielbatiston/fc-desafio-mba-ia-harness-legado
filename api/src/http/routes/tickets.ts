@@ -3,6 +3,7 @@ import multer from 'multer'
 import OpenAI from 'openai'
 import { asyncHandler, HttpError } from '../errors'
 import { requireAuth } from '../middlewares/auth'
+import { env } from '../../config/env'
 import { Ticket } from '../../domain/ticket'
 import type { TicketService } from '../../services/ticket-service'
 import { attachmentService, authService, ticketService } from '../../container'
@@ -112,8 +113,8 @@ router.post(
     const customer = await authService.findUser(ticket.customerId)
     const customerName = customer ? customer.name : 'cliente'
 
-    if (process.env.AI_MODE === 'openai') {
-      const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+    if (env.AI_MODE === 'openai') {
+      const openai = new OpenAI({ apiKey: env.OPENAI_API_KEY })
       const completion = await openai.chat.completions.create({
         model: 'gpt-4o-mini',
         messages: [

@@ -130,20 +130,18 @@ function moduloImportado(ts, no) {
   return undefined
 }
 
-function importsDoArquivo(ts, arquivo, texto, opcoes) {
-  const fonte = ts.createSourceFile(arquivo, texto, ts.ScriptTarget.Latest, true)
-  const imports = []
+function todosOsNos(ts, fonte) {
+  const nos = []
   const visitar = (no) => {
-    const modulo = moduloImportado(ts, no)
-    if (modulo) {
-      const linha = fonte.getLineAndCharacterOfPosition(modulo.getStart()).line + 1
-      const citado = ts.isStringLiteralLike(modulo) ? modulo.text : null
-      imports.push({ linha, texto: citado ?? modulo.getText(), destino: citado && destinoDoImport(ts, arquivo, citado, opcoes) })
-    }
+    nos.push(no)
     ts.forEachChild(no, visitar)
   }
   visitar(fonte)
-  return imports
+  return nos
+}
+
+function linhaDe(no) {
+  return no.getSourceFile().getLineAndCharacterOfPosition(no.getStart()).line + 1
 }
 
 // Arquivo do projeto vira caminho relativo à raiz (inclusive por alias do tsconfig); pacote fica com o nome.
@@ -153,8 +151,8 @@ function destinoDoImport(ts, arquivo, texto, opcoes) {
   return /^(\.{0,2}\/|\.{1,2}$)/.test(texto) ? relativo('.', path.resolve(path.dirname(arquivo), texto)) : texto
 }
 
-// Nada em `<pasta>/<origem>` importa um destino que case com `proibido`.
-function fronteira(origem, proibido) {
+// Lê cada arquivo de código de `<pasta>/<origem>` com o TypeScript da própria pasta e junta o que `inspecionar` acusar.
+function varrer(origem, inspecionar) {
   return async (pasta) => {
     try {
       const ts = createRequire(path.join(RAIZ, pasta, 'package.json'))('typescript')
@@ -164,14 +162,11 @@ function fronteira(origem, proibido) {
       const nomes = await readdir(path.join(base, origem), { recursive: true })
       const violacoes = []
       for (const nome of nomes.filter((n) => /\.[cm]?[jt]sx?$/.test(n))) {
-        const arquivo = path.join(base, origem, nome)
-        for (const { linha, texto, destino } of importsDoArquivo(ts, arquivo, await readFile(arquivo, 'utf8'), options)) {
-          if (destino === null) {
-            violacoes.push({ arquivo: relativo('.', arquivo), linha, mensagem: `import com caminho calculado, não dá para verificar: ${texto}` })
-          } else if (proibido.test(destino)) {
-            violacoes.push({ arquivo: relativo('.', arquivo), linha, mensagem: `${pasta}/${origem}/ não pode importar ${destino}` })
-          }
-        }
+        const caminho = path.join(base, origem, nome)
+        const fonte = ts.createSourceFile(caminho, await readFile(caminho, 'utf8'), ts.ScriptTarget.Latest, true)
+        const arquivo = relativo('.', caminho)
+        const nos = todosOsNos(ts, fonte)
+        violacoes.push(...inspecionar({ ts, pasta, caminho, arquivo, nos, options }).map((v) => ({ arquivo, ...v })))
       }
       return { falhou: false, violacoes, saida: '' }
     } catch (erro) {
@@ -181,14 +176,99 @@ function fronteira(origem, proibido) {
   }
 }
 
+// Nada em `<pasta>/<origem>` importa um destino que case com `proibido`.
+function fronteira(origem, proibido) {
+  return varrer(origem, ({ ts, pasta, caminho, nos, options }) =>
+    nos.flatMap((no) => {
+      const modulo = moduloImportado(ts, no)
+      if (!modulo) return []
+      const linha = linhaDe(modulo)
+      if (!ts.isStringLiteralLike(modulo)) {
+        return [{ linha, mensagem: `import com caminho calculado, não dá para verificar: ${modulo.getText()}` }]
+      }
+      const destino = destinoDoImport(ts, caminho, modulo.text, options)
+      return proibido.test(destino) ? [{ linha, mensagem: `${pasta}/${origem}/ não pode importar ${destino}` }] : []
+    }),
+  )
+}
+
+// Leitura de membro: `x.nome`, `x?.nome`, `x['nome']` ou `typeof x.nome` em posição de tipo.
+// O nome é null quando é calculado (`x[chave]`). Undefined se o nó não lê membro nenhum.
+function membroLido(ts, no) {
+  if (ts.isPropertyAccessExpression(no)) return { objeto: no.expression, nome: no.name.text }
+  if (ts.isQualifiedName(no)) return { objeto: no.left, nome: no.right.text }
+  if (ts.isElementAccessExpression(no)) {
+    const chave = no.argumentExpression
+    return { objeto: no.expression, nome: ts.isStringLiteralLike(chave) ? chave.text : null }
+  }
+  return undefined
+}
+
+// Parênteses, `as`, `satisfies` e `!` não mudam o valor: `(process as X).env` ainda é process.env.
+function semEnvelope(ts, no) {
+  const envelopes = [
+    ts.isParenthesizedExpression,
+    ts.isAsExpression,
+    ts.isSatisfiesExpression,
+    ts.isTypeAssertionExpression,
+    ts.isNonNullExpression,
+  ]
+  let atual = no
+  while (envelopes.some((eh) => eh(atual))) atual = atual.expression
+  return atual
+}
+
+// O `process` global: solto, tirado de um objeto (`const { process } = globalThis`) ou lido de globalThis.
+function ehProcess(ts, no) {
+  const lido = membroLido(ts, no)
+  if (lido) return lido.nome === 'process' && /^(globalThis|global)$/.test(semEnvelope(ts, lido.objeto).getText())
+  if (!ts.isIdentifier(no) || no.text !== 'process') return false
+  const pai = no.parent
+  if (ts.isShorthandPropertyAssignment(pai)) return true
+  if (ts.isBindingElement(pai) && pai.initializer !== no) return (pai.propertyName ?? pai.name) === no
+  // Aqui é só um nome: declaração, chave de objeto ou membro de outro objeto (`servico.process`).
+  return pai.name !== no && pai.propertyName !== no && !(ts.isQualifiedName(pai) && pai.right === no)
+}
+
+function ehImportMeta(ts, no) {
+  return ts.isMetaProperty(no) && no.keywordToken === ts.SyntaxKind.ImportKeyword
+}
+
+// O `env` de `objeto` só é lido em `<pasta>/src/config/`. Fora dali, só passa a leitura direta de outro membro
+// (`process.exit()`): guardar, desestruturar ou repassar o objeto levaria o env junto, sem dar para verificar.
+function ambiente({ objeto, ehObjeto, modulo }) {
+  return varrer('src', ({ ts, pasta, arquivo, nos }) => {
+    if (arquivo.startsWith(`${pasta}/src/config/`)) return []
+    const mensagem = `${objeto}.env só pode ser lido em ${pasta}/src/config/`
+    const permitidos = new Set()
+    for (const no of nos) {
+      const lido = membroLido(ts, no)
+      if (lido && lido.nome !== null && lido.nome !== 'env') permitidos.add(semEnvelope(ts, lido.objeto))
+      // `typeof process` só pergunta se existe, e `process(...)` só pode ser uma função local.
+      if (ts.isTypeOfExpression(no) || ts.isCallExpression(no)) permitidos.add(semEnvelope(ts, no.expression))
+    }
+    return nos.flatMap((no) => {
+      const importado = moduloImportado(ts, no)
+      const importaObjeto = importado && ts.isStringLiteralLike(importado) && modulo?.test(importado.text)
+      if (!importaObjeto && (!ehObjeto(ts, no) || permitidos.has(no))) return []
+      return [{ linha: linhaDe(no), mensagem }]
+    })
+  })
+}
+
 // O Prisma pelo nome ou por caminho até o node_modules (.prisma/client é o client gerado), e os repositórios.
 const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositories(\/|\.|$)/
+
+const PROCESS = { objeto: 'process', ehObjeto: ehProcess, modulo: /^(node:)?process$/ }
+const IMPORT_META = { objeto: 'import.meta', ehObjeto: ehImportMeta }
 
 const REGRAS = [
   { id: 'G1', nome: 'tipos', pastas: ['api', 'web'], verificar: tipos },
   { id: 'G2', nome: 'lint', pastas: ['api', 'web'], verificar: lint },
   { id: 'G3', nome: 'testes unitários', pastas: ['api'], verificar: testes },
   { id: 'G4', nome: 'camada HTTP sem acesso ao banco', pastas: ['api'], verificar: fronteira('src/http', BANCO) },
+  { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
+  { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
 ]
 
 const execucoes = REGRAS.flatMap((regra) => regra.pastas.map((pasta) => ({ regra, pasta })))

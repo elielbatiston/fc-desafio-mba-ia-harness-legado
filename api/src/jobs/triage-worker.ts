@@ -1,11 +1,10 @@
 import { PrismaClient } from '@prisma/client'
+import { env } from '../config/env'
 import { classifyTicket } from '../integrations/ai-client'
 
 const prisma = new PrismaClient({
-  datasources: { db: { url: process.env.DATABASE_URL } },
+  datasources: { db: { url: env.DATABASE_URL } },
 })
-
-const interval = Number(process.env.TRIAGE_INTERVAL_MS || 2000)
 
 async function runOnce() {
   const tickets = await prisma.ticket.findMany({
@@ -35,8 +34,8 @@ async function loop() {
   } catch (err) {
     console.log('erro no worker', err)
   }
-  setTimeout(loop, interval)
+  setTimeout(loop, env.TRIAGE_INTERVAL_MS)
 }
 
-console.log(`worker de triagem rodando a cada ${interval}ms`)
+console.log(`worker de triagem rodando a cada ${env.TRIAGE_INTERVAL_MS}ms`)
 loop()

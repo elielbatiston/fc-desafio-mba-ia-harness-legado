@@ -1,14 +1,13 @@
 import { NextFunction, Request, Response } from 'express'
 import jwt from 'jsonwebtoken'
+import { env } from '../../config/env'
 import { CurrentUser, Role } from '../../domain/ticket'
 
 // Requisição que já passou pelo requireAuth.
 export type AuthenticatedRequest = Request & { user: CurrentUser }
 
-const secret = process.env.JWT_SECRET || 'dev-secret'
-
 export function signToken(user: { id: string; role: string }) {
-  return jwt.sign({ sub: user.id, role: user.role }, secret, { expiresIn: '8h' })
+  return jwt.sign({ sub: user.id, role: user.role }, env.JWT_SECRET, { expiresIn: '8h' })
 }
 
 export function requireAuth(req: Request, res: Response, next: NextFunction) {
@@ -17,7 +16,7 @@ export function requireAuth(req: Request, res: Response, next: NextFunction) {
     return res.status(401).json({ error: 'unauthorized', message: 'Token ausente' })
   }
   try {
-    const payload = jwt.verify(header.slice(7), secret) as { sub: string; role: Role }
+    const payload = jwt.verify(header.slice(7), env.JWT_SECRET) as { sub: string; role: Role }
     ;(req as AuthenticatedRequest).user = { id: payload.sub, role: payload.role }
     next()
   } catch {
