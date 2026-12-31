@@ -85,7 +85,11 @@ Na raiz do projeto, com as dependências de `api/` e de `web/` instaladas:
 node scripts/gates.mjs
 ```
 
-Roda todas as verificações em `api/` e em `web/`, sem parar na primeira falha, e termina com uma linha por regra e arquivo violado (ex.: `G1 api/src/main.ts`). Sai com código 1 se houver violação. Regras cobertas até agora: G1 (tipos) e G2 (lint).
+Roda todas as verificações, sem parar na primeira falha, e termina com uma linha por regra e arquivo violado (ex.: `G1 api/src/main.ts`). Sai com código 1 se houver violação. Regras cobertas até agora:
+
+- G1: tipos, em `api/` e em `web/`.
+- G2: lint, em `api/` e em `web/`.
+- G3: testes unitários da API (`api/src/**/*.test.ts`). Teste desligado com `skip`, `todo` ou `only` também conta como violação.
 
 ## Testes
 
