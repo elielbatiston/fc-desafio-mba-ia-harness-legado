@@ -207,6 +207,10 @@ npm run test:integration
 cd blackbox && npm install && npm test
 ```
 
+## Registro de incidentes
+
+Os erros que os agentes cometeram neste repositório, e o que mudou no harness para que não se repitam, estão em [docs/incidentes.md](docs/incidentes.md).
+
 ## Problemas comuns
 
 - **A API ou o worker não sobe e cita `JWT_SECRET`**: falta o segredo no `api/.env`, ou ele é curto. Gere um com o comando do passo 2.
