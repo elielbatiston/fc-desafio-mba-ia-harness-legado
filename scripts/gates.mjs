@@ -1,7 +1,8 @@
 // Roda os gates e termina com uma linha por regra e arquivo violado: "G1 api/src/x.ts".
 // Uso, da raiz do repositório: node scripts/gates.mjs
 import { execFile } from 'node:child_process'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -116,10 +117,78 @@ async function testes(pasta) {
   }
 }
 
+// O módulo citado por um nó, em qualquer forma de import: estático, só de tipo, export from,
+// import(), require() e import('...') em posição de tipo. Undefined se o nó não importa nada.
+function moduloImportado(ts, no) {
+  if (ts.isImportDeclaration(no) || ts.isExportDeclaration(no)) return no.moduleSpecifier
+  if (ts.isExternalModuleReference(no)) return no.expression
+  if (ts.isImportTypeNode(no)) return ts.isLiteralTypeNode(no.argument) ? no.argument.literal : no.argument
+  if (ts.isCallExpression(no)) {
+    const dinamico = no.expression.kind === ts.SyntaxKind.ImportKeyword
+    if (dinamico || /^(module\.)?require(\.resolve)?$/.test(no.expression.getText())) return no.arguments[0]
+  }
+  return undefined
+}
+
+function importsDoArquivo(ts, arquivo, texto, opcoes) {
+  const fonte = ts.createSourceFile(arquivo, texto, ts.ScriptTarget.Latest, true)
+  const imports = []
+  const visitar = (no) => {
+    const modulo = moduloImportado(ts, no)
+    if (modulo) {
+      const linha = fonte.getLineAndCharacterOfPosition(modulo.getStart()).line + 1
+      const citado = ts.isStringLiteralLike(modulo) ? modulo.text : null
+      imports.push({ linha, texto: citado ?? modulo.getText(), destino: citado && destinoDoImport(ts, arquivo, citado, opcoes) })
+    }
+    ts.forEachChild(no, visitar)
+  }
+  visitar(fonte)
+  return imports
+}
+
+// Arquivo do projeto vira caminho relativo à raiz (inclusive por alias do tsconfig); pacote fica com o nome.
+function destinoDoImport(ts, arquivo, texto, opcoes) {
+  const { resolvedModule } = ts.resolveModuleName(texto, arquivo, opcoes, ts.sys)
+  if (resolvedModule && !resolvedModule.isExternalLibraryImport) return relativo('.', resolvedModule.resolvedFileName)
+  return /^(\.{0,2}\/|\.{1,2}$)/.test(texto) ? relativo('.', path.resolve(path.dirname(arquivo), texto)) : texto
+}
+
+// Nada em `<pasta>/<origem>` importa um destino que case com `proibido`.
+function fronteira(origem, proibido) {
+  return async (pasta) => {
+    try {
+      const ts = createRequire(path.join(RAIZ, pasta, 'package.json'))('typescript')
+      const base = path.join(RAIZ, pasta)
+      const { config } = ts.readConfigFile(path.join(base, 'tsconfig.json'), ts.sys.readFile)
+      const { options } = ts.parseJsonConfigFileContent(config, ts.sys, base)
+      const nomes = await readdir(path.join(base, origem), { recursive: true })
+      const violacoes = []
+      for (const nome of nomes.filter((n) => /\.[cm]?[jt]sx?$/.test(n))) {
+        const arquivo = path.join(base, origem, nome)
+        for (const { linha, texto, destino } of importsDoArquivo(ts, arquivo, await readFile(arquivo, 'utf8'), options)) {
+          if (destino === null) {
+            violacoes.push({ arquivo: relativo('.', arquivo), linha, mensagem: `import com caminho calculado, não dá para verificar: ${texto}` })
+          } else if (proibido.test(destino)) {
+            violacoes.push({ arquivo: relativo('.', arquivo), linha, mensagem: `${pasta}/${origem}/ não pode importar ${destino}` })
+          }
+        }
+      }
+      return { falhou: false, violacoes, saida: '' }
+    } catch (erro) {
+      // Falta o npm install ou a pasta mudou de lugar: o main trata como falha da ferramenta.
+      return { falhou: true, violacoes: [], saida: String(erro) }
+    }
+  }
+}
+
+// O Prisma pelo nome ou por caminho até o node_modules (.prisma/client é o client gerado), e os repositórios.
+const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositories(\/|\.|$)/
+
 const REGRAS = [
   { id: 'G1', nome: 'tipos', pastas: ['api', 'web'], verificar: tipos },
   { id: 'G2', nome: 'lint', pastas: ['api', 'web'], verificar: lint },
   { id: 'G3', nome: 'testes unitários', pastas: ['api'], verificar: testes },
+  { id: 'G4', nome: 'camada HTTP sem acesso ao banco', pastas: ['api'], verificar: fronteira('src/http', BANCO) },
 ]
 
 const execucoes = REGRAS.flatMap((regra) => regra.pastas.map((pasta) => ({ regra, pasta })))
