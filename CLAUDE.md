@@ -75,7 +75,7 @@ docker-compose.yml
 
 - Sempre suba a API antes do front.
 - O token fica no `localStorage`.
-- Para chamar a API, use o axios.
+- Para chamar a API, use o `apiFetch`, de `web/src/api/client.ts`.
 - Não use biblioteca de componentes. O CSS fica em `styles.css`.
 - Se a tela ficar em branco, limpe o `localStorage` e faça login de novo.
 

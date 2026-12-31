@@ -104,7 +104,36 @@ Roda todas as verificações, sem parar na primeira falha, e termina com uma lin
 - G7: o pacote `openai`, inclusive subcaminhos como `openai/resources`, só é importado em `api/src/integrations/`, nas mesmas formas de import da G4. Vale para o código de `api/` (`src/`, `prisma/` e `test/`) e de `web/src/`. Quem precisa da IA chama as funções de `api/src/integrations/ai-client.ts`.
 - G8: nada em `web/` importa arquivos de `api/`, inclusive imports só de tipo, nas mesmas formas de import da G4, mais `import.meta.glob()` e `/// <reference path>`. Vale também para os arquivos fora de `src/`, como `vite.config.ts`. O front descreve as respostas da API com os próprios tipos, em `web/src/api/`.
 - G9: nenhum import circular em `api/src/` nem em `web/src/`, nas mesmas formas de import da G8, fora `/// <reference path>`. Import só de tipo também conta, assim como arquivo que importa a si mesmo e ciclo que passa por fora de `src/` (ex.: `api/test/`). A saída mostra o caminho completo do ciclo. O que dois serviços compartilham vai para `api/src/domain/`.
+- G10: nenhum arquivo, export (inclusive de tipo) ou dependência declarada sem uso em `api/` e em `web/`. Conta também o arquivo que só o próprio teste usa. Para dependência, a linha traz o nome dela (ex.: `G10 api/package.json lodash`). Quem verifica é o knip, e a justificativa está em [Por que o knip (G10)](#por-que-o-knip-g10).
 - G11: `JWT_SECRET` é obrigatório, tem 32 caracteres ou mais e é o único segredo que assina e confere tokens. É regra própria do Balcão, fora das dez do enunciado. A motivação e o exemplo de violação estão em [Regra própria G11](#regra-própria-g11-segredo-do-jwt).
+
+### Por que o knip (G10)
+
+**O problema.** O Balcão acumulou código que ninguém usava: um arquivo inteiro (`legacy-sla.ts`), duas funções mortas, exports que só o próprio arquivo usava e duas dependências instaladas sem nenhum import (`lodash` na API e `axios` no front). Nada disso quebra, e por isso ninguém percebe. Mas confunde quem lê, pessoa ou agente: havia dois cálculos de SLA diferentes, nenhum em uso, e o `CLAUDE.md` mandava usar o axios num front que só usa `fetch`.
+
+**A decisão.** Usar o [knip](https://knip.dev), uma ferramenta feita para isso, em vez de escrever a verificação em `scripts/gates.mjs`.
+
+- *Saber o que está sem uso é mais difícil do que parece.* Uma dependência pode não ter import nenhum e estar em uso: por um script do `package.json` (`tsx`, `prisma`), por um arquivo de configuração ou por ser o `@types/` de outra. O knip já entende esses casos. Escrever e manter isso aqui seria manter uma segunda ferramenta.
+- *TypeScript e ESLint não cobrem.* Os dois acusam variável e import sem uso dentro de um arquivo, mas não o export que nenhum outro arquivo importa.
+- *As outras regras continuam sem dependência.* De G4 a G9 são regras pequenas e específicas do Balcão, que cabem em poucas linhas. A G10 é um problema genérico, que já tem solução pronta.
+
+**O custo.** Uma dependência de desenvolvimento em `api/` e outra em `web/`, com as que ela traz junto. Nenhuma é usada pela aplicação em execução. Cada passada leva cerca de meio segundo.
+
+**O que configuramos.** O padrão do knip deixa brechas. A configuração está em `api/knip.json` e `web/knip.json`, e o resto em `scripts/gates.mjs`:
+
+- *Entradas escritas uma a uma.* Por padrão, um arquivo com nome de entrada, como `src/index.ts`, nunca é acusado. Processo novo (outro worker, por exemplo) precisa entrar em `entry`, com `!` no fim.
+- *`includeEntryExports`.* Sem ele, export morto em `main.ts` passa. Pelo mesmo motivo, os plugins do Vite e do Vitest não escolhem as entradas.
+- *Uma segunda passada sem os testes.* Todo serviço tem teste, então um serviço que a API deixou de usar pareceria em uso para sempre.
+- *Sem supressão.* As tags `@public`, `@beta` e `@alias`, em qualquer comentário, escondem um export do knip, e por isso o gate as acusa. O arquivo de supressões dele é ignorado.
+- *Uma única exceção:* o `export default` do `vite.config.ts`, que quem lê é o próprio Vite.
+
+**Os limites.**
+
+- Export usado só por teste é aceito, desde que o arquivo esteja em uso.
+- O knip não acusa um tipo que aparece na assinatura de outro export em uso, mesmo que ninguém o importe.
+- Um `ignore` novo no `knip.json` esconderia violações sem o gate perceber. Mudança nesse arquivo pede revisão.
+
+**Como corrigir.** Apague o que não tem uso. Se só o próprio arquivo usa, tire o `export`. Para dependência, rode `npm uninstall <nome>` na pasta. Para ver só esta regra, rode `npx knip` em `api/` ou em `web/`; a segunda passada é `npx knip --production --include files`.
 
 ### Regra própria G11: segredo do JWT
 
