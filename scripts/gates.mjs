@@ -177,10 +177,11 @@ function varrer(origem, inspecionar) {
   }
 }
 
-// Nada em `<pasta>/<origem>` importa um destino que case com `proibido`.
-function fronteira(origem, proibido) {
-  return varrer(origem, ({ ts, pasta, caminho, nos, options }) =>
-    nos.flatMap((no) => {
+// Nada em `<pasta>/<origem>` importa um destino que case com `proibido`, fora a pasta `exceto`, se houver.
+function fronteira(origem, proibido, exceto) {
+  return varrer(origem, ({ ts, pasta, caminho, arquivo, nos, options }) => {
+    if (exceto && arquivo.startsWith(exceto)) return []
+    return nos.flatMap((no) => {
       const modulo = moduloImportado(ts, no)
       if (!modulo) return []
       const linha = linhaDe(modulo)
@@ -188,9 +189,10 @@ function fronteira(origem, proibido) {
         return [{ linha, mensagem: `import com caminho calculado, não dá para verificar: ${modulo.getText()}` }]
       }
       const destino = destinoDoImport(ts, caminho, modulo.text, options)
-      return proibido.test(destino) ? [{ linha, mensagem: `${pasta}/${origem}/ não pode importar ${destino}` }] : []
-    }),
-  )
+      if (!proibido.test(destino)) return []
+      return [{ linha, mensagem: exceto ? `só ${exceto} pode importar ${destino}` : `${pasta}/${origem}/ não pode importar ${destino}` }]
+    })
+  })
 }
 
 // Leitura de membro: `x.nome`, `x?.nome`, `x['nome']` ou `typeof x.nome` em posição de tipo.
@@ -399,6 +401,10 @@ const BANCO = /(^|node_modules\/)[@.]prisma\/client(\/|$)|^api\/src\/repositorie
 // Express e multer, inclusive pelos pacotes de tipos, e a camada HTTP da API.
 const HTTP = /(^|node_modules\/)(@types\/)?(express|express-serve-static-core|multer)(\/|$)|^api\/src\/http(\/|\.|$)/
 
+// O pacote da OpenAI, inclusive subcaminhos (openai/resources). A única pasta que pode importá-lo é a das integrações.
+const OPENAI = /(^|node_modules\/)openai(\/|$)/
+const INTEGRACOES = 'api/src/integrations/'
+
 const PROCESS = { objeto: 'process', ehObjeto: ehProcess, modulo: /^(node:)?process$/ }
 const IMPORT_META = { objeto: 'import.meta', ehObjeto: ehImportMeta }
 
@@ -410,6 +416,9 @@ const REGRAS = [
   { id: 'G5', nome: 'process.env só em config/', pastas: ['api'], verificar: ambiente(PROCESS) },
   { id: 'G5', nome: 'import.meta.env só em config/', pastas: ['web'], verificar: ambiente(IMPORT_META) },
   { id: 'G6', nome: 'serviços sem camada HTTP', pastas: ['api'], verificar: fronteira('src/services', HTTP) },
+  { id: 'G7', nome: 'openai só em integrations/', pastas: ['api', 'web'], verificar: fronteira('src', OPENAI, INTEGRACOES) },
+  { id: 'G7', nome: 'seed sem openai', pastas: ['api'], verificar: fronteira('prisma', OPENAI) },
+  { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },
   // G11 é regra própria do Balcão; a motivação está no README.
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
