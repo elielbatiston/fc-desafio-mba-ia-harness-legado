@@ -1,0 +1,21 @@
+{
+  "$schema": "./node_modules/knip/schema.json",
+  "entry": [
+    "src/main.ts!",
+    "src/jobs/triage-worker.ts!",
+    "prisma/seed.ts!",
+    "src/**/*.test.ts",
+    "test/**/*.test.ts"
+  ],
+  "project": [
+    "**/*.{js,mjs,cjs,jsx,ts,mts,cts,tsx,prisma}!",
+    "!src/**/*.test.ts!",
+    "!test/**!",
+    "!*.config.{mjs,mts}!"
+  ],
+  "includeEntryExports": true,
+  "vitest": {
+    "config": ["vitest.config.mts", "vitest.integration.config.mts"],
+    "entry": []
+  }
+}

@@ -3,7 +3,7 @@ import { prisma } from './prisma'
 import { ReplyWithAuthor } from './reply-repository'
 import { Ticket, TicketStatus } from '../domain/ticket'
 
-export type TicketDetails = Ticket & { replies: ReplyWithAuthor[]; attachments: Attachment[] }
+type TicketDetails = Ticket & { replies: ReplyWithAuthor[]; attachments: Attachment[] }
 
 export type TicketFilter = {
   customerId?: string
@@ -20,7 +20,7 @@ export interface TicketRepository {
   update(id: string, data: TicketUpdate): Promise<Ticket>
 }
 
-export class PrismaTicketRepository implements TicketRepository {
+class PrismaTicketRepository implements TicketRepository {
   create(data: { title: string; description: string; customerId: string }) {
     return prisma.ticket.create({ data })
   }

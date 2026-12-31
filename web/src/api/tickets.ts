@@ -9,7 +9,7 @@ export type TicketPriority = 'low' | 'medium' | 'high' | 'urgent'
 
 export type TriageStatus = 'pending' | 'done' | 'failed'
 
-export type Ticket = {
+type Ticket = {
   id: string
   title: string
   description: string
@@ -23,7 +23,7 @@ export type Ticket = {
   updatedAt: string
 }
 
-export type Reply = {
+type Reply = {
   id: string
   ticketId: string
   authorId: string

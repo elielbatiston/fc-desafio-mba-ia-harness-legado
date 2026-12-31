@@ -1,4 +1,5 @@
 // Roda os gates e termina com uma linha por regra e arquivo violado: "G1 api/src/x.ts".
+// Dependência sem uso traz também o nome: "G10 api/package.json lodash".
 // Uso, da raiz do repositório: node scripts/gates.mjs
 import { execFile } from 'node:child_process'
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
@@ -258,6 +259,70 @@ async function ciclos(pasta) {
   return { falhou, violacoes, saida }
 }
 
+// O que a G10 cobra do knip. Ele também acusa outras coisas, como dependência não declarada, que não são desta regra.
+const SEM_USO = {
+  files: 'arquivo',
+  dependencies: 'dependência',
+  devDependencies: 'dependência de desenvolvimento',
+  exports: 'export',
+  types: 'export de tipo',
+  enumMembers: 'membro de enum exportado',
+  namespaceMembers: 'membro de namespace exportado',
+}
+
+async function knip(pasta, tipos, ...args) {
+  const opcoes = ['--no-progress', '--no-suppressions', '--reporter', 'json', '--include', tipos]
+  const { falhou, stdout, stderr } = await rodar(pasta, 'knip/bin/knip.js', [...opcoes, ...args])
+  let problemas
+  try {
+    problemas = JSON.parse(stdout).issues
+  } catch {
+    // Sem JSON o knip nem chegou a rodar: o main trata como falha da ferramenta.
+    return { falhou: true, violacoes: [], saida: stdout + stderr }
+  }
+  const violacoes = problemas.flatMap((problema) =>
+    Object.entries(SEM_USO).flatMap(([tipo, nome]) =>
+      (problema[tipo] ?? []).map((item) => ({
+        arquivo: relativo(pasta, problema.file),
+        linha: item.line ?? 1,
+        mensagem: tipo === 'files' ? 'arquivo sem uso' : `${nome} sem uso: ${item.name}`,
+        // A linha final da dependência traz o nome dela: o arquivo é sempre o package.json.
+        alvo: /dependencies$/i.test(tipo) ? item.name : undefined,
+      })),
+    ),
+  )
+  return { falhou, violacoes, saida: stderr }
+}
+
+// Nada sem uso na pasta. A configuração está em `<pasta>/knip.json`; o porquê de cada escolha, no README.
+async function semUso(pasta) {
+  const [tudo, producao] = await Promise.all([
+    knip(pasta, 'files,dependencies,exports,types,enumMembers,namespaceMembers'),
+    knip(pasta, 'files', '--production'),
+  ])
+  // Sem os testes como entrada, aparece também o arquivo que só o próprio teste usa.
+  const jaAcusados = new Set(tudo.violacoes.map((v) => v.arquivo))
+  const soPorTeste = producao.violacoes
+    .filter((v) => !jaAcusados.has(v.arquivo))
+    .map((v) => ({ ...v, mensagem: 'arquivo usado só por teste' }))
+  return {
+    falhou: tudo.falhou || producao.falhou,
+    // Se uma das passadas não rodou, a outra não pode esconder a falha.
+    violacoes: [tudo, producao].some((r) => r.falhou && r.violacoes.length === 0) ? [] : [...tudo.violacoes, ...soPorTeste],
+    saida: tudo.saida + producao.saida,
+  }
+}
+
+// Estas tags, em qualquer tipo de comentário, fazem o knip ignorar um export: são comentário de supressão, que não vale.
+const semTagQueEsconde = varrer('.', ({ nos: [fonte] }) =>
+  [...fonte.text.matchAll(/\/\*[\s\S]*?\*\/|\/\/.*/g)].flatMap((comentario) =>
+    [...comentario[0].matchAll(/@(public|beta|alias)\b/g)].map((tag) => ({
+      linha: fonte.getLineAndCharacterOfPosition(comentario.index + tag.index).line + 1,
+      mensagem: `${tag[0]} esconde do knip um export sem uso`,
+    })),
+  ),
+)
+
 // Leitura de membro: `x.nome`, `x?.nome`, `x['nome']` ou `typeof x.nome` em posição de tipo.
 // O nome é null quando é calculado (`x[chave]`). Undefined se o nó não lê membro nenhum.
 function membroLido(ts, no) {
@@ -487,6 +552,8 @@ const REGRAS = [
   { id: 'G7', nome: 'testes de integração sem openai', pastas: ['api'], verificar: fronteira('test', OPENAI) },
   { id: 'G8', nome: 'front sem arquivos da API', pastas: ['web'], verificar: fronteira('.', API) },
   { id: 'G9', nome: 'sem import circular', pastas: ['api', 'web'], verificar: ciclos },
+  { id: 'G10', nome: 'nada sem uso', pastas: ['api', 'web'], verificar: semUso },
+  { id: 'G10', nome: 'sem tag que esconde export', pastas: ['api', 'web'], verificar: semTagQueEsconde },
   // G11 é regra própria do Balcão; a motivação está no README.
   { id: 'G11', nome: 'JWT_SECRET obrigatório e forte', pastas: ['api'], verificar: segredoObrigatorio },
   { id: 'G11', nome: 'tokens só com env.JWT_SECRET', pastas: ['api'], verificar: tokensComSegredoDoAmbiente },
@@ -504,7 +571,7 @@ for (const { regra, pasta, falhou, violacoes, saida } of resultados) {
   console.log(`${passou ? 'ok    ' : 'FALHOU'} ${regra.id} ${regra.nome} em ${pasta}/`)
   for (const v of violacoes) {
     console.log(`         ${v.arquivo}:${v.linha} ${v.mensagem}`)
-    resumo.add(`${regra.id} ${v.arquivo}`)
+    resumo.add([regra.id, v.arquivo, v.alvo].filter(Boolean).join(' '))
   }
   // A ferramenta falhou sem apontar arquivo (ex.: falta o npm install): nunca conta como aprovado.
   if (falhou && violacoes.length === 0) {
